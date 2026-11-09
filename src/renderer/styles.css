@@ -776,6 +776,33 @@ body,
   margin-top: 2px;
   line-height: 1.45;
 }
+.hotkey {
+  font: 600 11.5px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  padding: 6px 10px;
+  min-width: 148px;
+  cursor: pointer;
+}
+.hotkey:hover {
+  background: var(--hot);
+}
+.hotkey.rec {
+  border-color: var(--red);
+  color: var(--red);
+  background: var(--hot);
+  animation: hk-pulse 1.2s ease-in-out infinite;
+}
+@keyframes hk-pulse {
+  0%, 100% { border-color: var(--red); }
+  50% { border-color: transparent; }
+}
+.pathline.err {
+  color: var(--red);
+}
 .opt input[type="checkbox"] {
   width: 15px;
   height: 15px;

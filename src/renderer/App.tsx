@@ -22,6 +22,53 @@ function stateClass(svc: ServiceView): string {
   return 'd';
 }
 
+const SPECIAL_KEYS: Record<string, string> = {
+  Space: 'Space',
+  Escape: 'Escape',
+  Enter: 'Enter',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Insert: 'Insert',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  ArrowUp: 'ArrowUp',
+  ArrowDown: 'ArrowDown',
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  Minus: 'Minus',
+  Equal: 'Equal',
+  Comma: 'Comma',
+  Period: 'Period',
+  Slash: 'Slash',
+  Semicolon: 'Semicolon',
+  Quote: 'Quote',
+  Backquote: 'Backquote',
+  BracketLeft: 'BracketLeft',
+  BracketRight: 'BracketRight',
+  Backslash: 'Backslash',
+};
+
+/** 把「按下的一下」翻译成 Alt+Shift+D 这种写法；只按修饰键返回 null */
+function comboFromEvent(event: React.KeyboardEvent): string | null {
+  if (/^(Control|Alt|Shift|Meta)(Left|Right)$/.test(event.code)) return null;
+  const mods: string[] = [];
+  if (event.ctrlKey) mods.push('Ctrl');
+  if (event.altKey) mods.push('Alt');
+  if (event.shiftKey) mods.push('Shift');
+  if (event.metaKey) mods.push('Super');
+  const code = event.code;
+  let key: string | undefined;
+  if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+  else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) key = code;
+  else key = SPECIAL_KEYS[code];
+  if (!key) return null;
+  return [...mods, key].join('+');
+}
+
 function prettyUrl(url: string): string {
   return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
 }
@@ -767,6 +814,28 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
   const [settings, setSettings] = useState<Settings | null>(snapshot?.settings ?? null);
   const [distro, setDistro] = useState(snapshot?.settings.podman.distro ?? 'Ubuntu');
   const [hotkeyDraft, setHotkeyDraft] = useState(snapshot?.settings.ui.hotkey ?? 'Alt+Shift+D');
+  const [hotkeyRecording, setHotkeyRecording] = useState(false);
+  const onHotkeyKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!hotkeyRecording) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') {
+      setHotkeyRecording(false);
+      return;
+    }
+    const spec = comboFromEvent(event);
+    if (!spec) return; // 只按了 Ctrl 这种，继续等主键
+    setHotkeyRecording(false);
+    api
+      .setHotkey(spec)
+      .then((next) => {
+        setSettings(next);
+        setHotkeyDraft(next.ui.hotkey);
+        setHotkeyError('');
+      })
+      .catch((error) => setHotkeyError(String(error)));
+  };
+  const [hotkeyError, setHotkeyError] = useState('');
 
   useEffect(() => {
     if (snapshot) setSettings(snapshot.settings);
@@ -894,23 +963,38 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
           />
         </label>
 
-        <h4>全局快捷键</h4>
         <label className="opt">
           <span className="k">
-            打开 / 收起面板
-            <small>写法如 Alt+Shift+D、Ctrl+Alt+K；留空表示不启用</small>
+            定时探活
+            <small>面板开着时每 5 秒、收起后每 20 秒确认服务还在应答；连续 3 次没反应就标红，开了自愈的自动重启</small>
           </span>
           <input
-            type="text"
-            value={hotkeyDraft}
-            placeholder="Alt+Shift+D"
-            onChange={(event) => setHotkeyDraft(event.target.value)}
-            onBlur={() => {
-              const next = hotkeyDraft.trim();
-              if (next !== settings.ui.hotkey) void patch({ ui: { ...settings.ui, hotkey: next } });
-            }}
+            type="checkbox"
+            checked={settings.ui.healthCheck}
+            onChange={(event) => void patch({ ui: { ...settings.ui, healthCheck: event.target.checked } })}
           />
         </label>
+
+        <h4>全局快捷键</h4>
+        <div className="opt">
+          <span className="k">
+            打开 / 收起面板
+            <small>点右边方框，直接按下想用的组合键；Esc 取消</small>
+          </span>
+          <button
+            type="button"
+            className={'hotkey' + (hotkeyRecording ? ' rec' : '')}
+            onClick={() => {
+              setHotkeyRecording(true);
+              setHotkeyError('');
+            }}
+            onKeyDown={onHotkeyKeyDown}
+            onBlur={() => setHotkeyRecording(false)}
+          >
+            {hotkeyRecording ? '按下快捷键…' : hotkeyDraft || '未设置'}
+          </button>
+        </div>
+        {hotkeyError ? <div className="pathline err">{hotkeyError}</div> : null}
 
         <h4>启动时自动拉起</h4>
         <label className="opt">

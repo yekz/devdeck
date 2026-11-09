@@ -114,6 +114,8 @@ pub struct UiSettings {
     pub show_undeclared_containers: bool,
     pub error_icon: bool,
     pub auto_start_on_launch: bool,
+    /// 定时探活：已启动的服务定期确认还在应答，发现假活就标红/重启
+    pub health_check: bool,
     /// 打开/收起面板的全局快捷键，空字符串表示不启用
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
@@ -131,6 +133,7 @@ impl Default for UiSettings {
             show_undeclared_containers: true,
             error_icon: true,
             auto_start_on_launch: true,
+            health_check: true,
             hotkey: default_hotkey(),
         }
     }

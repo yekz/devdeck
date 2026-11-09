@@ -1,5 +1,6 @@
 //! DevDeck：Windows 托盘里的开发服务面板（Tauri 2 版）。
 mod applog;
+mod hotkey;
 mod config;
 mod control;
 mod discovery;
@@ -89,7 +90,7 @@ fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) 
     if let Ok(mut reg) = state.reg.lock() {
         reg.update_settings(next.clone());
     }
-    apply_hotkey(&app, &next.ui.hotkey);
+    let _ = apply_hotkey(&app, &next.ui.hotkey);
     let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
     next
 }
@@ -350,14 +351,16 @@ fn place_panel(window: &tauri::WebviewWindow, anchor: Option<tauri::PhysicalPosi
     let _ = window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
 }
 
-/// 注册（或重注册）全局快捷键；传空串表示关掉
-fn apply_hotkey(app: &AppHandle, spec: &str) {
+/// 注册（或重注册）全局快捷键；传空串表示关掉。失败时返回给界面看的原因。
+fn apply_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let spec = spec.trim();
     if spec.is_empty() {
-        return;
+        let _ = std::fs::write(config::user_data_dir().join("hotkey.log"), "off\n");
+        applog::log("全局快捷键已关闭");
+        return Ok(());
     }
     let outcome = match spec.parse::<tauri_plugin_global_shortcut::Shortcut>() {
         Ok(sc) => match gs.register(sc) {
@@ -374,6 +377,42 @@ fn apply_hotkey(app: &AppHandle, spec: &str) {
         format!("全局快捷键没生效：{outcome}")
     });
     eprintln!("[devdeck] 全局快捷键 {outcome}");
+    if outcome.starts_with("ok ") {
+        Ok(())
+    } else {
+        Err(outcome)
+    }
+}
+
+/// 界面「点一下、按一下」录到的组合键交给这里：先规范化，能注册才落盘。
+/// 注册失败时把旧快捷键恢复回去，避免用户点错一下就没快捷键了。
+#[tauri::command]
+fn set_hotkey(app: AppHandle, state: State<'_, AppState>, spec: String) -> Result<Settings, String> {
+    let normalized = hotkey::normalize(&spec)?;
+    let previous = state
+        .store
+        .lock()
+        .map(|s| s.get().ui.hotkey.clone())
+        .unwrap_or_default();
+    if let Err(e) = apply_hotkey(&app, &normalized) {
+        let _ = apply_hotkey(&app, &previous);
+        applog::log(format!("快捷键 {} 没设成：{}", normalized, e));
+        return Err(format!("这个组合用不了（{e}），换一个试试"));
+    }
+    let next = match state.store.lock() {
+        Ok(mut s) => {
+            let mut settings = s.get().clone();
+            settings.ui.hotkey = normalized.clone();
+            s.set(settings).clone()
+        }
+        Err(_) => Settings::default(),
+    };
+    // registry 里那份 settings 也要同步，否则下一次快照会用旧值把界面上刚录的快捷键顶回去
+    if let Ok(mut reg) = state.reg.lock() {
+        reg.update_settings(next.clone());
+    }
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    Ok(next)
 }
 
 fn toggle_panel(app: &AppHandle) {
@@ -527,6 +566,7 @@ pub fn run() {
             set_settings,
             set_auto_start,
             set_auto_restart,
+            set_hotkey,
             refresh,
             add_scan_root,
             remove_scan_root,
@@ -557,7 +597,7 @@ pub fn run() {
                 );
             }
             let hotkey = store.lock().map(|s| s.get().ui.hotkey.clone()).unwrap_or_default();
-            apply_hotkey(&handle, &hotkey);
+            let _ = apply_hotkey(&handle, &hotkey);
 
             // 启动时先扫一遍项目
             {

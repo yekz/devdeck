@@ -54,6 +54,7 @@ export const api: DevdeckApi = {
   importProject: (dir: string) => invoke<ImportResult>('import_project_dir', { dir }),
   getSettings: () => invoke<Settings>('get_settings'),
   setSettings: (settings: Settings) => invoke<Settings>('set_settings', { settings }),
+  setHotkey: (spec: string) => invoke<Settings>('set_hotkey', { spec }),
   setAutoStart: (serviceId: string, enabled: boolean) => invoke<Settings>('set_auto_start', { serviceId, enabled }),
   setAutoRestart: (serviceId: string, enabled: boolean) =>
     invoke<Settings>('set_auto_restart', { serviceId, enabled }),

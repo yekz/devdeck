@@ -102,6 +102,8 @@ export interface UiSettings {
   errorIcon: boolean;
   /** 启动 DevDeck 时，是否拉起标记了自动启动的服务（总开关）。 */
   autoStartOnLaunch: boolean;
+  /** 定时探活：已启动服务定期确认还在应答 */
+  healthCheck: boolean;
   /** 打开/收起面板的全局快捷键，如 "Alt+Shift+D"；空字符串表示不启用。 */
   hotkey: string;
 }
@@ -158,6 +160,8 @@ export interface DevdeckApi {
   getSettings(): Promise<Settings>;
   setSettings(patch: DeepPartial<Settings>): Promise<Settings>;
   setAutoStart(serviceId: string, enabled: boolean): Promise<Settings>;
+  /** 录入的快捷键交给主进程校验并注册；失败时抛错（组合被占用等） */
+  setHotkey(spec: string): Promise<Settings>;
   setAutoRestart(serviceId: string, enabled: boolean): Promise<Settings>;
   refresh(): Promise<Snapshot>;
   theme(): Promise<'light' | 'dark'>;

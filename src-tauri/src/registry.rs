@@ -18,6 +18,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const GLOBAL_GROUP: &str = "全局";
 
 pub const START_TIMEOUT_MS: u64 = 60_000;
+/// 定时探活：面板开着时勤一点，收起来后稀一点
+pub const HEALTH_VISIBLE_MS: u64 = 5_000;
+pub const HEALTH_HIDDEN_MS: u64 = 20_000;
+/// 连续几次没应答才判定「假活」，避免一次 GC 抖动就报警
+pub const HEALTH_FAILS: u32 = 3;
 pub const PODMAN_VISIBLE_MS: u64 = 5_000;
 pub const PODMAN_HIDDEN_MS: u64 = 30_000;
 pub const PODMAN_BACKOFF_MS: u64 = 120_000;
@@ -136,6 +141,16 @@ pub fn readiness(
     }
 }
 
+/// 探活结论：(连续失败次数, 是否判定假活)
+pub fn health_verdict(fails_before: u32, ok: bool) -> (u32, bool) {
+    if ok {
+        (0, false)
+    } else {
+        let fails = fails_before.saturating_add(1);
+        (fails, fails >= HEALTH_FAILS)
+    }
+}
+
 pub fn auto_start_wanted(settings: &Settings, id: &str, def: &ServiceDef) -> bool {
     settings.auto_start.get(id).copied().unwrap_or_else(|| def.auto_start.unwrap_or(false))
 }
@@ -174,6 +189,10 @@ struct Svc {
     pending_restart: bool,
     /// 端口被占时的 (端口, 占用者 pid)，界面据此问「要不要杀掉」
     blocked: Option<(u16, Vec<u32>)>,
+    /// 连续几次探活没应答（0 = 健康）
+    health_fails: u32,
+    /// 上次探活时间（毫秒）
+    last_health_ms: u64,
     last_usage: Option<(u64, u64)>,
     cpu_pct: Option<f32>,
     mem_bytes: Option<u64>,
@@ -318,6 +337,8 @@ impl Registry {
             started_at: 0,
             pending_restart: false,
             blocked: None,
+            health_fails: 0,
+            last_health_ms: 0,
             last_usage: None,
             cpu_pct: None,
             mem_bytes: None,
@@ -548,8 +569,76 @@ impl Registry {
         for id in stale_runtimes {
             self.runtimes.remove(&id);
         }
+        self.health_sweep(visible);
         self.handle_restarts();
         self.run_auto_start_once();
+    }
+
+    /// 定时探活：状态是「运行中」不代表服务还能用（进程可能还在、socket 已经不应答了）。
+    fn health_sweep(&mut self, visible: bool) {
+        if !self.settings.ui.health_check {
+            return;
+        }
+        let interval = if visible { HEALTH_VISIBLE_MS } else { HEALTH_HIDDEN_MS };
+        let now = now_ms();
+        for i in 0..self.services.len() {
+            let svc = &self.services[i];
+            if svc.kind != "command" || svc.state != "running" {
+                continue;
+            }
+            if now.saturating_sub(svc.last_health_ms) < interval {
+                continue;
+            }
+            let id = svc.id.clone();
+            let name = svc.name.clone();
+            let url = svc.url.clone().or_else(|| svc.def.url.clone());
+            let port = svc.def.port;
+            let managed = svc.def.port_check.as_deref() != Some("self");
+            let ok = match (url.as_deref(), port) {
+                (Some(u), _) => proc::http_ok(u, 900),
+                (None, Some(p)) if managed => proc::probe_port(p),
+                _ => true,
+            };
+            self.services[i].last_health_ms = now;
+            let fails = self.services[i].health_fails;
+            let (next_fails, dead) = health_verdict(fails, ok);
+            self.services[i].health_fails = next_fails;
+            if ok {
+                if self.services[i].error_line.as_deref() == Some("健康检查失败") {
+                    self.services[i].error_line = None;
+                    self.services[i].status = "恢复正常".into();
+                }
+                continue;
+            }
+            if !dead {
+                crate::applog::log(format!("{} 探活没应答（{next_fails}/{HEALTH_FAILS}）", name));
+                continue;
+            }
+            let restart = auto_restart_wanted(&self.settings, &id, &self.services[i].def);
+            crate::applog::log(format!("{} 连续 {HEALTH_FAILS} 次探活失败，判定为假活", name));
+            let pid = self.services[i].pid;
+            if restart {
+                if let Some(pid) = pid {
+                    let _ = proc::kill_tree(pid);
+                }
+                let svc = &mut self.services[i];
+                svc.child = None;
+                svc.pid = None;
+                svc.health_fails = 0;
+                svc.state = "stopped".into();
+                svc.pending_restart = true;
+                svc.status = "无响应，正在重启".into();
+                svc.detail = "健康检查连续失败，正在自动重启".into();
+                svc.since = now_ms();
+            } else {
+                let svc = &mut self.services[i];
+                svc.state = "error".into();
+                svc.error_line = Some("健康检查失败".into());
+                svc.status = "无响应".into();
+                svc.detail = format!("健康检查连续 {HEALTH_FAILS} 次没应答（进程还在）");
+                svc.since = now_ms();
+            }
+        }
     }
 
     fn poll_one(&mut self, i: usize) -> PollOutcome {
@@ -1354,6 +1443,18 @@ mod tests {
         let mut names = vec!["mtj".to_string(), "全局".to_string(), "are".to_string()];
         names.sort_by_key(|n| group_sort_key(n));
         assert_eq!(names, vec!["全局".to_string(), "are".to_string(), "mtj".to_string()]);
+    }
+
+    #[test]
+    fn health_check_needs_three_misses_before_calling_it_dead() {
+        assert_eq!(health_verdict(0, true), (0, false));
+        assert_eq!(health_verdict(0, false), (1, false));
+        assert_eq!(health_verdict(1, false), (2, false));
+        // 第三次才判定假活
+        assert_eq!(health_verdict(2, false), (3, true));
+        assert_eq!(health_verdict(3, false), (4, true));
+        // 一次应答就清零，不会攒着旧错误
+        assert_eq!(health_verdict(2, true), (0, false));
     }
 
     #[test]
