@@ -158,6 +158,7 @@ export function App() {
   const [view, setView] = useState<View>('panel');
   const [selected, setSelected] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [multi, setMulti] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<Toast | null>(null);
   const [now, setNow] = useState(() => new Date());
@@ -165,8 +166,48 @@ export function App() {
   const [query, setQuery] = useState('');
   const [onlyRunning, setOnlyRunning] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [sideTab, setSideTab] = useState<'svc' | 'app'>('app');
+  // 左右分栏宽度、左下 DevDeck 日志高度 —— 都记得住
+  const [listW, setListW] = useState(() => {
+    const saved = Number(window.localStorage.getItem('devdeck.listW'));
+    return Number.isFinite(saved) && saved >= 460 ? Math.min(saved, 900) : 560;
+  });
+  const [appH, setAppH] = useState(() => {
+    const saved = window.localStorage.getItem('devdeck.appH');
+    const n = Number(saved);
+    return saved !== null && Number.isFinite(n) && n >= 96 ? Math.min(n, 460) : 190;
+  });
+  const [sideOpen, setSideOpen] = useState(true);
+  const dragRef = useRef<'v' | 'h' | null>(null);
   const [appLog, setAppLog] = useState<AppLogLine[]>([]);
+  const [sideTab, setSideTab] = useState<'svc' | 'app'>('app');
+  const vDrag = useRef(false);
+  const hDrag = useRef(false);
+
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      if (vDrag.current) setListW((w) => Math.min(900, Math.max(460, w + event.movementX)));
+      if (hDrag.current) setAppH((h) => Math.min(460, Math.max(96, h - event.movementY)));
+    };
+    const up = () => {
+      vDrag.current = false;
+      hDrag.current = false;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem('devdeck.listW', String(listW));
+  }, [listW]);
+
+  useEffect(() => {
+    window.localStorage.setItem('devdeck.appH', String(appH));
+  }, [appH]);
+
   const searchRef = useRef<HTMLInputElement | null>(null);
   const pickedOnce = useRef(false);
   const selectedRef = useRef<string | null>(null);
@@ -227,6 +268,13 @@ export function App() {
   }, [groups, needle, onlyRunning]);
   const shown = useMemo(() => visible.flatMap((group) => group.services), [visible]);
   const current = useMemo(() => flat.find((svc) => svc.id === selected) ?? null, [flat, selected]);
+  // 点「全量」时右侧分栏：每个成员一列，各自跟自己的输出
+  // members 里写的是 devdeck.json 里的 id（server/admin/docs），不是 ServiceView 的完整 id；
+  // 真正的关系是成员行上的 parent === 批量行 id，按这个找才准。
+  const memberViews = useMemo(
+    () => (current?.batch ? (flat.filter((svc) => svc.parent === current.id) as typeof flat) : []),
+    [current, flat],
+  );
   const wide = view === 'panel' && !!selected;
 
   // 窗口宽度跟着日志走
@@ -253,9 +301,9 @@ export function App() {
     if (selected && snapshot && !flat.some((svc) => svc.id === selected)) setSelected(null);
   }, [selected, snapshot, flat]);
 
-  // 选中服务就切到它的输出
+  // 选中服务就把右边展开
   useEffect(() => {
-    if (selected) setSideTab('svc');
+    if (selected) setSideOpen(true);
   }, [selected]);
 
   // DevDeck 自己的日志：没选中服务时右侧就是它
@@ -267,12 +315,40 @@ export function App() {
         .then((lines) => alive && setAppLog(lines))
         .catch(() => undefined);
     void pull();
-    const timer = window.setInterval(pull, sideTab === 'app' ? 1500 : 4000);
+    const timer = window.setInterval(pull, 1500);
     return () => {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [sideTab]);
+  }, []);
+
+  // 批量（「全量」）选中时：每个成员一列，各自拉自己的输出
+  useEffect(() => {
+    if (!selected || !current?.batch) {
+      setMulti({});
+      return;
+    }
+    const ids = memberViews.map((m) => m.id);
+    let alive = true;
+    const pull = () => {
+      void Promise.all(
+        ids.map((id) =>
+          api
+            .logs(id, 120)
+            .then((lines) => [id, lines.slice(-120)] as const)
+            .catch(() => [id, [] as string[]] as const),
+        ),
+      ).then((pairs) => {
+        if (alive) setMulti(Object.fromEntries(pairs));
+      });
+    };
+    pull();
+    const timer = window.setInterval(pull, 900);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [selected, current?.batch, memberViews.map((m) => m.id).join('|')]);
 
   // 日志跟随
   useEffect(() => {
@@ -407,7 +483,7 @@ export function App() {
       }
       if (key === 'j' && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
-        setSideTab((prev) => (prev === 'app' ? 'svc' : 'app'));
+        setAppH((prev) => (prev > 24 ? 0 : 170));
         return;
       }
       if (key === 'z' && !event.ctrlKey && !event.metaKey && current.kind !== 'port') {
@@ -417,7 +493,7 @@ export function App() {
       }
       if (key === 'l' && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
-        setSelected((prev) => (prev ? null : flat[0]?.id ?? null));
+        setSideOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -486,7 +562,8 @@ export function App() {
             ) : null}
           </div>
 
-          <div className="split">
+          <div className="split" style={{ gridTemplateColumns: `${listW}px 6px minmax(0, 1fr)` }}>
+            <div className="col-l">
             <div className="list">
               {flat.length > 0 && visible.length === 0 ? (
                 <div className="nomatch">
@@ -531,115 +608,144 @@ export function App() {
                           }}
                           title={`${svc.detail || svc.status}\n${svc.projectPath ?? ''}`}
                         >
-                          <div className="nm">
-                            <span className="nt">{svc.name}</span>
+                          <div className="chd">
+                            <b className="cname">{svc.name}</b>
+                            <span className="ccmd" title={svc.detail || svc.subtitle}>
+                              {svc.subtitle || ''}
+                            </span>
+                            <span className={`cst ${stateClass(svc)}`} title={stateText(svc)}>
+                              <span className="dot" />
+                              {stateText(svc)}
+                              {!svc.batch && svc.pids && svc.pids.length ? (
+                                <em>pid {svc.pids.join(' / ')}</em>
+                              ) : null}
+                            </span>
+                            <div className="au">
+                              {svc.kind === 'port' ? null : (
+                                <>
+                                  <button
+                                    type="button"
+                                    className={`auto ${svc.autoStart ? 'on' : ''}`}
+                                    title={
+                                      svc.autoStart
+                                        ? '启动 DevDeck 时自动拉起：开（点击关闭）'
+                                        : '启动 DevDeck 时自动拉起：关（点击打开）'
+                                    }
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void api.setAutoStart(svc.id, !svc.autoStart);
+                                    }}
+                                  >
+                                    自
+                                  </button>
+                                  {svc.batch ? null : (
+                                    <button
+                                      type="button"
+                                      className={`auto ar ${svc.autoRestart ? 'on' : ''}`}
+                                      title={
+                                        svc.autoRestart
+                                          ? '挂掉自动重启：开（点击关闭）'
+                                          : '挂掉自动重启：关（点击打开）'
+                                      }
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        void api.setAutoRestart(svc.id, !svc.autoRestart);
+                                      }}
+                                    >
+                                      重
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                            <div className="ctl">
+                              {action ? (
+                                <button
+                                  type="button"
+                                  className={`act ${action === 'stop' ? 'stop' : ''}`}
+                                  disabled={isBusy}
+                                  title={`${action === 'stop' ? '停止' : '启动'} ${svc.name}（Enter）`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (action === 'start' && svc.blockedPort) {
+                                      setConflict({
+                                        id: svc.id,
+                                        name: svc.name,
+                                        port: svc.blockedPort,
+                                        pids: svc.blockedPids ?? (svc.blockedPid ? [svc.blockedPid] : []),
+                                      });
+                                      return;
+                                    }
+                                    void runAction(svc, action);
+                                  }}
+                                >
+                                  {isBusy
+                                    ? '…'
+                                    : svc.batch
+                                      ? action === 'stop'
+                                        ? '■ 全部'
+                                        : '▶ 全部'
+                                      : action === 'stop'
+                                        ? '■ 停止'
+                                        : svc.owner === 'external'
+                                          ? '▶ 强启'
+                                          : '▶ 启动'}
+                                </button>
+                              ) : (
+                                <span className="nol" title={svc.detail || '这个服务的端口由别的进程占用，去那里管'}>
+                                  —
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="chips">
                             {svc.batch ? (
                               <small className="allmeta">
                                 {svc.detail} · {svc.members.length} 个成员
                               </small>
-                            ) : svc.url ? (
-                              <button
-                                type="button"
-                                className="ln"
-                                title={`在浏览器打开 ${svc.url}`}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void api.openUrl(svc.url!);
-                                }}
-                              >
-                                {prettyUrl(svc.url)} ↗
-                              </button>
-                            ) : (
-                              <small>{svc.batch ? svc.detail : svc.subtitle || STATE_LABEL[svc.state] || svc.state}</small>
-                            )}
-                          </div>
-                          <div className={`st ${stateClass(svc)}`} title={stateText(svc)}>
-                            <span className="stl">
-                              <span className="dot" />
-                              {svc.port ?? '—'}
-                            </span>
+                            ) : (svc.entries && svc.entries.length
+                              ? svc.entries
+                              : svc.port
+                                ? [{ port: svc.port, label: null, url: svc.url, live: true }]
+                                : []
+                            ).map((entry) => {
+                              const target = entry.url || svc.url;
+                              return (
+                                <button
+                                  type="button"
+                                  key={`${svc.id}:${entry.port}`}
+                                  className={`chip ${entry.live ? 'on' : ''}`}
+                                  title={
+                                    target
+                                      ? `打开 ${target}${entry.label ? `（${entry.label}）` : ''}`
+                                      : `端口 ${entry.port}`
+                                  }
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (target) void api.openUrl(target);
+                                    else void api.openPath(svc.projectPath ?? '');
+                                  }}
+                                >
+                                  <span className="dot" />
+                                  {entry.port}
+                                  {entry.label ? <small>{entry.label}</small> : null}
+                                  {target ? <i>↗</i> : null}
+                                </button>
+                              );
+                            })}
                             {usageText(svc) ? <span className="usg">{usageText(svc)}</span> : null}
                           </div>
-                          <div className="au">
-                            {svc.kind === 'port' ? null : (
-                              <>
-                              <button
-                                type="button"
-                                className={`auto ${svc.autoStart ? 'on' : ''}`}
-                                title={
-                                  svc.autoStart
-                                    ? '启动 DevDeck 时自动拉起：开（点击关闭）'
-                                    : '启动 DevDeck 时自动拉起：关（点击打开）'
-                                }
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void api.setAutoStart(svc.id, !svc.autoStart);
-                                }}
-                              >
-                                自
-                              </button>
-                              {svc.batch ? null : (
-                              <button
-                                type="button"
-                                className={`auto ar ${svc.autoRestart ? 'on' : ''}`}
-                                disabled={svc.batch}
-                                title={
-                                  svc.batch
-                                    ? '批量行不单独重启，成员各自负责'
-                                    : svc.autoRestart
-                                      ? '挂掉自动重启：开（点击关闭）'
-                                      : '挂掉自动重启：关（点击打开）'
-                                }
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void api.setAutoRestart(svc.id, !svc.autoRestart);
-                                }}
-                              >
-                                重
-                              </button>
-                              )}
-                              </>
-                            )}
-                          </div>
-                          <div className="ctl">
-                            {action ? (
-                              <button
-                                type="button"
-                                className={`act ${action === 'stop' ? 'stop' : ''}`}
-                                disabled={isBusy}
-                                title={`${action === 'stop' ? '停止' : '启动'} ${svc.name}（Enter）`}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  if (action === 'start' && svc.blockedPort) {
-                                    setConflict({
-                                      id: svc.id,
-                                      name: svc.name,
-                                      port: svc.blockedPort,
-                                      pids: svc.blockedPids ?? (svc.blockedPid ? [svc.blockedPid] : []),
-                                    });
-                                    return;
-                                  }
-                                  void runAction(svc, action);
-                                }}
-                              >
-                                {isBusy
-                                  ? '…'
-                                  : svc.batch
-                                    ? action === 'stop'
-                                      ? '■ 全部'
-                                      : '▶ 全部'
-                                    : action === 'stop'
-                                      ? '■ 停止'
-                                      : svc.owner === 'external'
-                                        ? '▶ 强启'
-                                        : '▶ 启动'}
-                              </button>
-                            ) : (
-                              <span className="nol" title={svc.detail || '这个服务的端口由别的进程占用，去那里管'}>
-                                —
-                              </span>
-                            )}
-                          </div>
+                          {svc.tail && svc.tail.length ? (
+                            <div className="tail" title={svc.tail.join('\n')}>
+                              {svc.tail.map((line, i) => (
+                                <span key={i}>{line}</span>
+                              ))}
+                            </div>
+                          ) : svc.kind === 'command' && svc.state === 'running' ? (
+                            <div className="tail">
+                              <span className="nil">无输出（等第一行日志）</span>
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -647,83 +753,110 @@ export function App() {
                 );
               })}
             </div>
-
+            <div
+              className="hbar"
+              title="拖动调整 DevDeck 日志高度"
+              onPointerDown={(event) => {
+                event.preventDefault();
+                vDrag.current = false;
+                hDrag.current = true;
+              }}
+            />
+            <div className="apane" style={{ height: appH }}>
+              <div className="apane-h">
+                <b>DEVDECK 日志</b>
+                <span>{appLog.length} 条</span>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => {
+                    void api.clearAppLog().then(() => setAppLog([]));
+                  }}
+                >
+                  清空
+                </button>
+              </div>
+              <div className="apane-b">
+                {appLog.length ? (
+                  appLog.map((line) => (
+                    <div className="al" key={`${line.at}-${line.text}`}>
+                      <time>{hms(line.at)}</time>
+                      <span>{line.text}</span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="none">（暂无记录）</div>
+                )}
+              </div>
+            </div>
+            </div>
+            <div
+              className="vbar"
+              title="拖动调整列表宽度"
+              onPointerDown={(event) => {
+                event.preventDefault();
+                hDrag.current = false;
+                vDrag.current = true;
+              }}
+            />
             <div className="side">
               <div className="side-h" data-tauri-drag-region>
-                <div className="tabs">
-                  <button
-                    className={sideTab === 'svc' ? 'on' : ''}
-                    onClick={() => setSideTab('svc')}
-                  >
-                    服务输出
-                  </button>
-                  <button
-                    className={sideTab === 'app' ? 'on' : ''}
-                    onClick={() => setSideTab('app')}
-                  >
-                    DevDeck 日志
-                  </button>
-                </div>
                 <span>
-                  {sideTab === 'svc'
-                    ? current
-                      ? `${current.name} · 最后 ${logs.length} 行`
-                      : '没选中服务'
-                    : `最近 ${appLog.length} 条`}
+                  {current
+                    ? current.batch
+                      ? `${current.name} · ${memberViews.length} 个成员（分栏）`
+                      : `${current.name} · 最后 ${logs.length} 行`
+                    : '没选中服务'}
                 </span>
-                {sideTab === 'svc' && current ? <em>{stateText(current)}</em> : null}
+                {current ? <em>{stateText(current)}</em> : null}
               </div>
-              {sideTab === 'svc' ? (
-                <>
+              <>
+                {!current ? (
                   <div className="side-b" ref={logBoxRef}>
-                    {!current ? (
-                      <div className="none">
-                        <b>选中一行看它的输出</b>
-                        <br />
-                        ↑↓ 选择 · Enter 启停 · R 重启 · A 自启 · Z 自愈
-                        <br />
-                        / 搜索 · L 收起日志 · Esc 收窗口 · Alt+Shift+D 开合面板
-                      </div>
-                    ) : logs.length ? (
-                      logs.map((line, index) => renderLogLine(line, index))
-                    ) : (
-                      <div className="none">
-                        （还没有输出{current.state === 'stopped' ? '，服务未运行' : '，稍等'}）
-                      </div>
-                    )}
+                    <div className="none">
+                      点左边任意一行看它的输出
+                      <br />
+                      Enter 启停 · R 重启 · A 自启 · Z 自愈 · L 收起日志 · Esc 收起面板
+                    </div>
                   </div>
-                  <div className="side-f">
-                    {current ? current.detail || current.status : 'DevDeck 自己的动作在「DevDeck 日志」里'}
-                    {' · '}L 收起日志
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="side-b applog">
-                    {appLog.length ? (
-                      appLog.map((line) => (
-                        <div className="al" key={`${line.at}-${line.text}`}>
-                          <time>{hms(line.at)}</time>
-                          <span>{line.text}</span>
+                ) : current.batch ? (
+                  <div className="side-b multi">
+                    {memberViews.length ? (
+                      memberViews.map((m) => (
+                        <div className="mcol" key={m.id}>
+                          <div className="mh">
+                            <b title={m.id}>{m.name}</b>
+                            <em>{stateText(m)}</em>
+                          </div>
+                          <div className="mb">
+                            {(multi[m.id] ?? []).length ? (
+                              (multi[m.id] ?? []).map((line, index) => renderLogLine(line, index))
+                            ) : (
+                              <span className="nil">
+                                {m.state === 'stopped' ? '（没有在跑）' : '（还没有输出）'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ))
                     ) : (
-                      <div className="none">（暂无记录）</div>
+                      <div className="none">这个「全量」下面没有成员</div>
                     )}
                   </div>
-                  <div className="side-f">
-                    DevDeck 自己的动作：扫描、启停、就绪、退出、端口冲突、podman
-                    <button
-                      className="mini"
-                      onClick={() => {
-                        void api.clearAppLog().then(() => setAppLog([]));
-                      }}
-                    >
-                      清空
-                    </button>
+                ) : (
+                  <div className="side-b" ref={logBoxRef}>
+                    {logs.length ? (
+                      logs.map((line, index) => renderLogLine(line, index))
+                    ) : (
+                      <div className="none">（还没有输出{current.state === 'stopped' ? '，服务未运行' : '，稍等'}）</div>
+                    )}
                   </div>
-                </>
-              )}
+                )}
+                <div className="side-f">
+                  {current ? current.detail || current.status : 'DevDeck 自己的动作在左下「DEVDECK 日志」里'}
+                  {' · '}L 收起日志
+                </div>
+              </>
             </div>
           </div>
 
@@ -780,12 +913,9 @@ export function App() {
             <button type="button" onClick={() => setView('settings')}>
               设置
             </button>
-            <button type="button" onClick={() => setSideTab(sideTab === 'app' ? 'svc' : 'app')}>
-              日志
+            <button type="button" onClick={() => setAppH((prev) => (prev > 24 ? 0 : 170))}>
+              DevDeck 日志
             </button>
-            <span className="lg" title="行内两个小方块：切换自启 / 自愈">
-              自 自启 · 重 自愈
-            </span>
             <span className="esc">ESC 关闭</span>
           </div>
         </>

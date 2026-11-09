@@ -1,0 +1,198 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>方向 1 · 端口带</title>
+<style>
+:root{--paper:#fff;--ink:#111110;--hair:#D6D5D0;--mut:#6E6E68;--red:#C4211A;--hot:#F5F5F2;--live:#F1F7F2;--edge:#2E8A56;--mono:ui-monospace,"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#E8E7E2;font:13px/1.5 "Inter","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);padding:26px}
+.wrap{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+.panel{--paper:#fff;--ink:#111110;--hair:#D6D5D0;--mut:#6E6E68;--red:#C4211A;--hot:#F5F5F2;--live:#F1F7F2;--edge:#2E8A56;--sidetitle:#F3F3F0;
+ width:880px;height:640px;background:var(--paper);color:var(--ink);border:1px solid #BFBEB8;border-radius:2px;display:flex;flex-direction:column;overflow:hidden}
+.panel.dark{--paper:#121210;--ink:#EFEEE8;--hair:#2E2E28;--mut:#9D9D94;--red:#FF8A75;--hot:#1C1C18;--live:#16201A;--edge:#4FBF7A;--sidetitle:#0B0B09}
+.mast{height:42px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;border-bottom:2px solid var(--ink);flex:0 0 auto}
+.mast .b{display:flex;align-items:center;gap:9px;font:700 11px/1 inherit;letter-spacing:.24em}
+.mast .sq{width:9px;height:9px;background:var(--red)}
+.mast .t{font:500 12px/1 var(--mono);color:var(--mut);letter-spacing:.08em}
+.top{display:flex;align-items:flex-end;gap:16px;padding:14px 18px 10px;flex:0 0 auto}
+.count{display:flex;align-items:baseline;gap:10px}
+.count b{font:800 54px/.82 inherit;color:var(--red);letter-spacing:-.03em}
+.count span{font:600 12px/1.5 inherit;letter-spacing:.2em;color:var(--mut);max-width:120px;text-transform:uppercase}
+.top .note{margin-left:auto;font:500 12px/1.6 var(--mono);color:var(--mut);text-align:right}
+.split{flex:1;display:flex;min-height:0;border-top:1px solid var(--hair)}
+.list{width:620px;overflow:hidden;border-right:2px solid var(--ink)}
+.grp{border-top:1px solid var(--hair)}
+.grp:first-child{border-top:none}
+.sec{display:flex;align-items:center;gap:10px;padding:7px 14px 5px;font:600 9.5px/1 inherit;letter-spacing:.2em;color:var(--mut)}
+.sec i{font-style:normal;color:var(--red)}
+.sec em{margin-left:auto;font-style:normal;font:500 12px/1 var(--mono);letter-spacing:.06em}
+.row{display:grid;grid-template-columns:1fr 176px 62px 66px 54px;align-items:stretch;border-top:1px solid var(--hair);min-height:56px}
+.row.live{background:var(--live)}
+.row.live .nm{box-shadow:inset 3px 0 0 var(--edge)}
+.nm{padding:9px 12px;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0}
+.nm b{font:700 13px/1.25 inherit}
+.nm small{font:500 12px/1.3 var(--mono);color:var(--mut)}
+.nm .ln{font:500 12px/1.3 var(--mono);min-height:26px;display:flex;align-items:center;color:var(--ink);text-decoration:underline;text-underline-offset:2px;background:none;border:0;padding:0;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tail{border-left:1px solid var(--hair);padding:6px 8px;display:flex;flex-direction:column;justify-content:center;gap:1px;font:500 12px/1.4 var(--mono);color:var(--ink);overflow:hidden;min-width:0}
+.tail span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tail span.dim{color:var(--mut)}
+.rail{border-left:1px solid var(--hair);display:flex;gap:4px;align-items:center;justify-content:center;padding:6px}
+.pip{writing-mode:vertical-rl;font:600 12px/1 var(--mono);letter-spacing:.06em;padding:5px 3px;border:1px solid var(--hair);border-radius:2px;color:var(--mut)}
+.pip.on{background:var(--paper);border-color:var(--edge);color:var(--ink);box-shadow:inset 0 0 0 1px var(--edge)}
+.st{border-left:1px solid var(--hair);display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:3px;padding:6px 10px 6px 0;font:500 12px/1 var(--mono);color:var(--mut)}
+.st .g{display:flex;align-items:center;gap:4px}
+.dot{width:6px;height:6px;border-radius:50%;background:#B7B6AE}
+.dot.g{background:#17a34a}
+.panel.dark .dot.g{background:#4FBF7A}
+.dot.r{background:var(--red)}
+.ctl{border-left:1px solid var(--hair);display:flex;align-items:center;justify-content:center}
+.ctl button{width:100%;height:100%;min-height:26px;background:none;border:0;font:700 12px/1 var(--mono);color:var(--ink);cursor:pointer;letter-spacing:.02em}
+.ctl button:hover{background:var(--ink);color:var(--paper)}
+.ctl button.stop{color:var(--red)}
+.side{flex:1;min-width:0;display:flex;flex-direction:column}
+.side-h{height:32px;display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--sidetitle);border-bottom:1px solid var(--hair);font:600 12px/1 inherit;letter-spacing:.18em;color:var(--mut);flex:0 0 auto}
+.side-h b{color:var(--ink);letter-spacing:.14em}
+.side-h span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.side-h em{flex:0 0 auto;padding-left:8px}
+.side-h em{margin-left:auto;font-style:normal;font:500 12px/1 var(--mono)}
+.side-b{flex:1;overflow:hidden;padding:10px 12px;font:500 12px/1.7 var(--mono);white-space:pre-wrap;color:var(--ink)}
+.side-b .dim{color:var(--mut)}
+.foot{height:34px;border-top:2px solid var(--ink);display:flex;align-items:center;gap:0;flex:0 0 auto}
+.foot span{flex:1;text-align:center;font:600 12px/1 inherit;letter-spacing:.16em;color:var(--ink);border-left:1px solid var(--hair)}
+.foot span:first-child{border-left:none}
+.cfg{width:430px;background:#fff;border:1px solid #BFBEB8;border-radius:2px;padding:14px 16px;font:500 12px/1.7 var(--mono)}
+.cfg h3{font:700 12px/1 "Inter",sans-serif;letter-spacing:.2em;margin-bottom:8px;text-transform:uppercase}
+.cfg pre{white-space:pre-wrap;color:#33332E}
+.cfg .k{color:#C4211A}
+.cfg p{margin-top:10px;font:400 12px/1.6 "Inter","Microsoft YaHei",sans-serif;color:#33332E}
+h1{font:700 13px/1 "Inter",sans-serif;letter-spacing:.18em;text-transform:uppercase;margin-bottom:8px}
+.lede{font-size:12.5px;color:#55554F;max-width:900px;margin-bottom:20px}
+</style></head><body>
+<h1>方向 1 · 端口带</h1>
+<p class="lede">脚本是唯一的服务单位，端口是它「伸出来的面」。一行里右侧一条竖排端口带：每个端口一枚竖条，亮了就是在听。展开只在右侧日志，不拆行。</p>
+<div class="wrap">
+<div class="panel">
+  <div class="mast"><div class="b"><i class="sq"></i>DEVDECK</div><div class="t">20:31 · ALT+SHIFT+D</div></div>
+  <div class="top"><div class="count"><b>2</b><span>脚本在跑<br>共 4 个注册</span></div><div class="note">端口 4 个在听<br>日志一份 / 脚本</div></div>
+  <div class="split">
+    <div class="list">
+      <div class="grp">
+        <div class="sec"><i>01</i>MTJ<em>1 / 2 · 2 端口</em></div>
+        <div class="row live">
+          <div class="nm"><b>dev.sh</b><small>bash scripts/dev.sh</small><button class="ln">127.0.0.1:3340 ↗</button></div>
+          <div class="tail"><span>[server] 监听已注册</span><span>[admin] VITE 430ms</span><span class="dim">[server] /health 200</span></div>
+          <div class="rail"><i class="pip on">3340</i><i class="pip on">5181</i></div>
+          <div class="st"><span class="g"><i class="dot g"></i>已就绪</span><span>pid 2583</span></div>
+          <div class="ctl"><button class="stop">■ 停止</button></div>
+        </div>
+        <div class="row">
+          <div class="nm"><b>docs</b><small>python serve_docs.py</small><button class="ln">127.0.0.1:8766 ↗</button></div>
+          <div class="tail"><span class="dim">—</span></div>
+          <div class="rail"><i class="pip">8766</i></div>
+          <div class="st"><span class="g"><i class="dot"></i>已停止</span><span>—</span></div>
+          <div class="ctl"><button>▶ 启动</button></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="sec"><i>02</i>STARTKIT<em>1 / 2 · 2 端口</em></div>
+        <div class="row live">
+          <div class="nm"><b>dev.sh</b><small>bash scripts/dev.sh</small><button class="ln">127.0.0.1:3340 ↗</button></div>
+          <div class="tail"><span>[server] 监听已注册</span><span>[admin] VITE 430ms</span><span class="dim">[server] /health 200</span></div>
+          <div class="rail"><i class="pip on">3340</i><i class="pip on">5182</i></div>
+          <div class="st"><span class="g"><i class="dot g"></i>已就绪</span><span>pid 41504</span></div>
+          <div class="ctl"><button class="stop">■ 停止</button></div>
+        </div>
+        <div class="row">
+          <div class="nm"><b>docs</b><small>python serve_docs.py</small><button class="ln">127.0.0.1:8767 ↗</button></div>
+          <div class="tail"><span class="dim">—</span></div>
+          <div class="rail"><i class="pip">8767</i></div>
+          <div class="st"><span class="g"><i class="dot"></i>已停止</span><span>—</span></div>
+          <div class="ctl"><button>▶ 启动</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="side">
+      <div class="side-h"><b>DEV.SH</b><span>运行中 · 一份日志</span><em>3340+5181</em></div>
+      <div class="side-b"><span class="dim">[dev]</span> 启动 AdonisJS dev (:3340)
+<span class="dim">[dev]</span> server 就绪 (PID=2583)
+<span class="dim">[dev]</span> 启动 Vite dev (:5181)
+<span class="dim">[dev]</span> admin 就绪 (PID=2694)
+<span class="dim">[dev]</span> ─────────────────────────
+[server] > seeoyoutomorrow-server@1.0.0 dev
+[server] INFO  [ApprovalListener] 监听已注册
+[admin]  VITE v8.3.2  ready in 430 ms
+[admin]  ➜  Local:   http://localhost:5181/</div>
+    </div>
+  </div>
+  <div class="foot"><span>新增项目</span><span>刷新</span><span>设置</span><span>DevDeck 日志</span><span>ESC 关闭</span></div>
+</div>
+
+<div class="panel dark">
+  <div class="mast"><div class="b"><i class="sq"></i>DEVDECK</div><div class="t">20:31 · ALT+SHIFT+D</div></div>
+  <div class="top"><div class="count"><b>2</b><span>脚本在跑<br>共 4 个注册</span></div><div class="note">端口 4 个在听<br>日志一份 / 脚本</div></div>
+  <div class="split">
+    <div class="list">
+      <div class="grp">
+        <div class="sec"><i>01</i>MTJ<em>1 / 2 · 2 端口</em></div>
+        <div class="row live">
+          <div class="nm"><b>dev.sh</b><small>bash scripts/dev.sh</small><button class="ln">127.0.0.1:3340 ↗</button></div>
+          <div class="tail"><span>[server] 监听已注册</span><span>[admin] VITE 430ms</span><span class="dim">[server] /health 200</span></div>
+          <div class="rail"><i class="pip on">3340</i><i class="pip on">5181</i></div>
+          <div class="st"><span class="g"><i class="dot g"></i>已就绪</span><span>pid 2583</span></div>
+          <div class="ctl"><button class="stop">■ 停止</button></div>
+        </div>
+        <div class="row">
+          <div class="nm"><b>docs</b><small>python serve_docs.py</small><button class="ln">127.0.0.1:8766 ↗</button></div>
+          <div class="tail"><span class="dim">—</span></div>
+          <div class="rail"><i class="pip">8766</i></div>
+          <div class="st"><span class="g"><i class="dot"></i>已停止</span><span>—</span></div>
+          <div class="ctl"><button>▶ 启动</button></div>
+        </div>
+      </div>
+      <div class="grp">
+        <div class="sec"><i>02</i>STARTKIT<em>1 / 2 · 2 端口</em></div>
+        <div class="row live">
+          <div class="nm"><b>dev.sh</b><small>bash scripts/dev.sh</small><button class="ln">127.0.0.1:3340 ↗</button></div>
+          <div class="tail"><span>[server] 监听已注册</span><span>[admin] VITE 430ms</span><span class="dim">[server] /health 200</span></div>
+          <div class="rail"><i class="pip on">3340</i><i class="pip on">5182</i></div>
+          <div class="st"><span class="g"><i class="dot g"></i>已就绪</span><span>pid 41504</span></div>
+          <div class="ctl"><button class="stop">■ 停止</button></div>
+        </div>
+        <div class="row">
+          <div class="nm"><b>docs</b><small>python serve_docs.py</small><button class="ln">127.0.0.1:8767 ↗</button></div>
+          <div class="tail"><span class="dim">—</span></div>
+          <div class="rail"><i class="pip">8767</i></div>
+          <div class="st"><span class="g"><i class="dot"></i>已停止</span><span>—</span></div>
+          <div class="ctl"><button>▶ 启动</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="side">
+      <div class="side-h"><b>DEV.SH</b><span>运行中 · 一份日志</span><em>3340+5181</em></div>
+      <div class="side-b"><span class="dim">[dev]</span> 启动 AdonisJS dev (:3340)
+<span class="dim">[dev]</span> server 就绪 (PID=2583)
+<span class="dim">[dev]</span> 启动 Vite dev (:5181)
+<span class="dim">[dev]</span> admin 就绪 (PID=2694)
+[server] INFO  [ApprovalListener] 监听已注册
+[admin]  VITE v8.3.2  ready in 430 ms</div>
+    </div>
+  </div>
+  <div class="foot"><span>新增项目</span><span>刷新</span><span>设置</span><span>DevDeck 日志</span><span>ESC 关闭</span></div>
+</div>
+
+<div class="cfg">
+<h3>注册写法</h3>
+<pre>{
+  "id": "dev",
+  "type": "command",
+  "name": "dev.sh",
+  "cmd": "bash scripts/dev.sh",
+  "shell": "bash",
+  <span class="k">"ports": [3340, 5181]</span>,
+  "url": "http://127.0.0.1:3340",
+  <span class="k">"portCheck": "self"</span>,
+  <span class="k">"logFiles": ["scripts/tmp/server.log",
+                "scripts/tmp/admin.log"]</span>,
+  "autoRestart": true
+}</pre>
+<p>一个脚本 = 一个服务行 = 一份日志 = 一次启停。<code>ports</code> 只是它伸出来的面；<code>portCheck: "self"</code> 表示端口回收脚本自己管，DevDeck 不拦也不杀。</p>
+</div>
+</div>
+</body></html>

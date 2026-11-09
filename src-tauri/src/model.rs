@@ -20,6 +20,15 @@ pub struct ServiceView {
     pub detail: String,
     pub can_start: bool,
     pub can_stop: bool,
+    /// 这个服务占的端口（一个脚本可能起多个）
+    #[serde(default)]
+    pub ports: Vec<u16>,
+    /// 进程树里的 pid（只在跑的时候有）
+    #[serde(default)]
+    pub pids: Vec<u32>,
+    /// 端口筹码（含每个端口的名字、url、是否在听）
+    #[serde(default)]
+    pub entries: Vec<ServiceEntry>,
     pub auto_start: bool,
     pub since: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +62,9 @@ pub struct ServiceView {
     /// 实时内存占用（字节）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_bytes: Option<u64>,
+    /// 最近几行输出（列表最后一列用），最多 3 行
+    #[serde(default)]
+    pub tail: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -176,6 +188,29 @@ impl Default for Settings {
     }
 }
 
+/// devdeck.json 里声明的「一个入口」：脚本一次起多个服务时，每个端口一枚筹码
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortEntry {
+    pub port: u16,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// 面板上渲染的筹码：多一个「这个端口现在在听吗」
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceEntry {
+    pub port: u16,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub live: bool,
+}
 /// devdeck.json 里的一个服务声明。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -202,6 +237,15 @@ pub struct ServiceDef {
     /// 进程意外挂掉时是否自动重启
     #[serde(default)]
     pub auto_restart: Option<bool>,
+    /// 接入方自己写的日志文件（相对项目根，支持 * 通配），DevDeck 会跟着尾部输出
+    #[serde(default)]
+    pub log_files: Option<Vec<String>>,
+    /// 一个脚本拉起多个服务时，可以一次声明多个端口
+    #[serde(default)]
+    pub ports: Option<Vec<u16>>,
+    /// 端口筹码：每个入口带名字和自己的 url（推荐写法）
+    #[serde(default)]
+    pub entries: Option<Vec<PortEntry>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

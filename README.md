@@ -81,6 +81,30 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 }
 ```
 
+### 一个脚本带多个端口：`entries`
+
+`scripts/dev.sh` 这类脚本一次拉起好几个进程（server 3340 + admin-web 5181），日志也只有一份。
+**这时候别拆成两条服务**——拆了日志就没法分、重启行为也跟脚本自己的 `kill_stale` 打架。注册成一条，把端口列成筹码：
+
+```json
+{
+  "id": "dev", "name": "dev.sh", "type": "command",
+  "cmd": "bash scripts/dev.sh", "shell": "bash",
+  "portCheck": "self",
+  "entries": [
+    { "port": 3340, "label": "server", "url": "http://127.0.0.1:3340" },
+    { "port": 5181, "label": "admin",  "url": "http://localhost:5181" }
+  ],
+  "logFiles": ["scripts/tmp/*.log"]
+}
+```
+
+界面上就是一张卡：标题行显示名称与 pid 列表，下面一排端口筹码（点哪个开哪个，绿点=该端口在听），
+再下面三行滚动日志（脚本自己的 stdout + `logFiles` 里跟到的文件内容）。启动/停止只对这一条脚本生效。
+
+- `entries[].url` 会按实际监听自动纠正：只有 `::1` 活着时，`127.0.0.1` 会被换成 `localhost`，避免点开是空页面。
+- `ports`（数组）是 `entries` 的简写版，只要端口不要标签。
+
 ### 字段
 
 | 字段 | 说明 |
@@ -102,6 +126,9 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 | `autoRestart` | 进程意外挂掉后自动重启 |
 | `portCheck` | `devdeck`（默认）或 `self`，见下节 |
 | `members` | `type=batch` 必填，成员 id 数组；写 `["*"]` 表示本项目全部非批量服务 |
+| `entries` | `[{port,label,url}]`，一个脚本内的多个端口（见上一节） |
+| `ports` | 端口数组简写，等价于只给 `entries` 的 `port` |
+| `logFiles` | 需要跟随的文件，相对项目根，支持 `*`（如 `scripts/tmp/*.log`） |
 
 `port` 和 `service` 是两种「只登记、不起进程」的保留类型（`service` 用来占位标注外部已在跑的东西），它们没有启停按钮、状态停在 `stopped`，当前版本不做探测。
 

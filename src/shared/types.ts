@@ -54,6 +54,11 @@ export interface ServiceView {
   cpuPct?: number;
   /** 实时占用：内存字节数。 */
   memBytes?: number;
+  /** 最近几行输出（列表最后一列），最多 3 行。 */
+  tail?: string[];
+  ports?: number[];
+  pids?: number[];
+  entries?: { port: number; label?: string | null; url?: string | null; live: boolean }[];
   since: number;
   errorLine?: string;
   projectPath?: string;

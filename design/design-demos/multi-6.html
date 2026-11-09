@@ -1,0 +1,98 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>一个脚本多个服务 · 六个候选</title>
+<style>
+:root{--paper:#fff;--ink:#111110;--hair:#D6D5D0;--mut:#6E6E68;--red:#C4211A;--hot:#F5F5F2;--live:#F1F7F2}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#E8E7E2;font:13px/1.5 "Inter","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;color:#111110;padding:28px}
+h1{font-size:15px;letter-spacing:.18em;text-transform:uppercase;margin-bottom:4px}
+.lede{font-size:12px;color:#55554F;margin-bottom:22px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.cell{background:#fff;border:1px solid #C9C8C2;border-radius:3px;overflow:hidden}
+.shot{height:340px;overflow:hidden;position:relative;background:#fff;border-bottom:1px solid #C9C8C2}
+.inner{transform:scale(.44);transform-origin:top left;width:800px;height:772px;padding:16px;font-size:12px}
+.cap{padding:9px 11px;font-size:11.5px;color:#33332E;display:flex;gap:8px;align-items:baseline}
+.cap b{font-size:12px;letter-spacing:.04em}
+.cap i{font-style:normal;color:#8A8A82;font-size:10.5px;letter-spacing:.06em}
+/* 共用的小件 */
+.mast{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #111110;padding-bottom:6px;font-size:10px;letter-spacing:.22em}
+.sec{display:flex;justify-content:space-between;border-top:2px solid #111110;padding:6px 0 4px;font-size:9.5px;letter-spacing:.2em;color:#6E6E68}
+.row{display:grid;align-items:center;border-bottom:1px solid #E3E2DC;padding:7px 4px;font-size:11.5px}
+.nm b{font-weight:700}
+.small{font-size:9.5px;color:#6E6E68}
+.dot{width:6px;height:6px;border-radius:50%;background:#17a34a;display:inline-block}
+.red{color:#C4211A}
+/* 候选各自的骨架 */
+.c1 .row{grid-template-columns:1fr 54px 46px}
+.c1 .rail{display:flex;gap:3px;justify-content:flex-end}
+.c1 .pip{writing-mode:vertical-rl;font:600 8.5px/1 ui-monospace,monospace;padding:3px 2px;border:1px solid #C9C8C2;border-radius:2px;color:#33332E}
+.c1 .pip.on{background:#F1F7F2;border-color:#2E8A56}
+.c2 .card{border:1px solid #D6D5D0;border-radius:3px;padding:8px;margin-bottom:8px}
+.c2 .chips{display:flex;gap:5px;margin-top:6px;flex-wrap:wrap}
+.c2 .chip{font:600 9.5px/1 ui-monospace,monospace;border:1px solid #C9C8C2;border-radius:2px;padding:4px 6px;display:flex;gap:4px;align-items:center}
+.c2 .chip.on{background:#F1F7F2;border-color:#2E8A56}
+.c3 .hdr{display:flex;justify-content:space-between;align-items:center;background:#111110;color:#fff;padding:5px 7px;font-size:9.5px;letter-spacing:.16em}
+.c3 .sub{display:grid;grid-template-columns:1fr 58px 44px;gap:4px;padding:5px 7px 5px 18px;border-bottom:1px dashed #D6D5D0;font-size:11px;position:relative}
+.c3 .sub:before{content:"";position:absolute;left:7px;top:0;bottom:0;border-left:1px solid #D6D5D0}
+.c4 .row{grid-template-columns:1fr auto;gap:6px}
+.c4 .bands{display:flex;height:18px;width:120px;border:1px solid #D6D5D0}
+.c4 .band{flex:1;border-right:1px solid #D6D5D0;font:600 8px/18px ui-monospace,monospace;text-align:center;color:#6E6E68}
+.c4 .band.on{background:#F1F7F2;color:#0B6B33}
+.c5 .row{grid-template-columns:1fr 92px 46px}
+.c5 .stack{display:flex;flex-direction:column;gap:2px;align-items:flex-end;font:600 9px/1 ui-monospace,monospace}
+.c5 .stack span{display:flex;gap:3px;align-items:center}
+.c6 .row{grid-template-columns:1fr 60px;gap:4px}
+.c6 .fan{display:flex;gap:2px;justify-content:flex-end}
+.c6 .wedge{width:12px;height:22px;border:1px solid #C9C8C2;border-radius:2px 2px 0 0;font:600 7.5px/22px ui-monospace,monospace;text-align:center;color:#6E6E68;writing-mode:vertical-rl}
+.c6 .wedge.on{background:#F1F7F2;border-color:#2E8A56;color:#0B6B33}
+</style></head><body>
+<h1>一个脚本，多个服务 · 六个候选</h1>
+<div class="lede">同一份真实内容：MTJ 的 <code>bash scripts/dev.sh</code> 起 server :3340 与 admin :5181，日志一份、启停一次。六个候选各自回答「多出来的那两个端口放在哪里」。</div>
+<div class="grid">
+
+<div class="cell c1"><div class="shot"><div class="inner">
+<div class="mast"><span>■ DEVDECK</span><span class="small">20:31</span></div>
+<div class="sec"><span>01 MTJ</span><span>1 / 2</span></div>
+<div class="row" style="background:#F1F7F2"><div class="nm"><b>dev.sh</b><div class="small">一次起 server + admin</div></div><div class="small" style="text-align:right">2 端口</div><div class="rail"><i class="pip on">3340</i><i class="pip on">5181</i></div></div>
+<div class="row"><div class="nm"><b>docs</b><div class="small">Docsify</div></div><div class="small" style="text-align:right">8766</div><div class="rail"><i class="pip">8766</i></div></div>
+<div class="sec"><span>02 STARTKIT</span><span>0 / 2</span></div>
+<div class="row"><div class="nm"><b>dev.sh</b><div class="small">一次起 server + admin</div></div><div class="small" style="text-align:right">2 端口</div><div class="rail"><i class="pip">3340</i><i class="pip">5182</i></div></div>
+</div></div><div class="cap"><b>1 端口带</b><i>一行脚本 · 竖排端口条</i></div></div>
+
+<div class="cell c2"><div class="shot"><div class="inner">
+<div class="mast"><span>■ DEVDECK</span><span class="small">20:31</span></div>
+<div class="sec"><span>01 MTJ</span><span>1 / 2</span></div>
+<div class="card" style="background:#F1F7F2"><div style="display:flex;justify-content:space-between"><b style="font-size:12px">dev.sh</b><span class="small">■ 停止</span></div><div class="chips"><span class="chip on"><i class="dot"></i>3340 · server</span><span class="chip on"><i class="dot"></i>5181 · admin</span></div></div>
+<div class="card"><div style="display:flex;justify-content:space-between"><b style="font-size:12px">docs</b><span class="small">▶ 启动</span></div><div class="chips"><span class="chip">8766 · docsify</span></div></div>
+</div></div><div class="cap"><b>2 端口筹码</b><i>脚本=卡 · 端口=可点 chip</i></div></div>
+
+<div class="cell c3"><div class="shot"><div class="inner">
+<div class="mast"><span>■ DEVDECK</span><span class="small">20:31</span></div>
+<div class="sec"><span>01 MTJ</span><span>1 / 2</span></div>
+<div class="hdr"><span>■ DEV.SH</span><span>运行中</span></div>
+<div class="row" style="border:none;padding:0"><div class="sub"><b>server</b><span class="small">3340</span><span class="small">★</span></div></div>
+<div class="sub"><b>admin</b><span class="small">5181</span><span class="small">★</span></div>
+<div class="sub"><b>docs</b><span class="small">8766</span><span class="small">★</span></div>
+</div></div><div class="cap"><b>3 脚本小节</b><i>脚本升到分组级 · 进程是只读子行</i></div></div>
+
+<div class="cell c4"><div class="shot"><div class="inner">
+<div class="mast"><span>■ DEVDECK</span><span class="small">20:31</span></div>
+<div class="sec"><span>01 MTJ</span><span>1 / 2</span></div>
+<div class="row" style="background:#F1F7F2"><div><b>dev.sh</b><div class="small">server · admin</div></div><div class="bands"><i class="band on">3340</i><i class="band on">5181</i></div></div>
+<div class="row"><div><b>docs</b><div class="small">docsify</div></div><div class="bands"><i class="band">8766</i></div></div>
+</div></div><div class="cap"><b>4 端口谱</b><i>横向色带 · 宽度=端口数</i></div></div>
+
+<div class="cell c5"><div class="shot"><div class="inner">
+<div class="mast"><span>■ DEVDECK</span><span class="small">20:31</span></div>
+<div class="sec"><span>01 MTJ</span><span>1 / 2</span></div>
+<div class="row" style="background:#F1F7F2"><div><b>dev.sh</b><div class="small">pid 2583 · 2 端口</div></div><div class="stack"><span><i class="dot"></i>3340</span><span><i class="dot"></i>5181</span></div><div class="small">■ 停止</div></div>
+<div class="row"><div><b>docs</b><div class="small">8766</div></div><div class="stack"><span><i class="dot" style="background:#B7B6AE"></i>8766</span></div><div class="small">▶ 启动</div></div>
+</div></div><div class="cap"><b>5 端口堆栈</b><i>状态列内上下摞端口 + pid</i></div></div>
+
+<div class="cell c6"><div class="shot"><div class="inner">
+<div class="mast"><span>■ DEVDECK</span><span class="small">20:31</span></div>
+<div class="sec"><span>01 MTJ</span><span>1 / 2</span></div>
+<div class="row" style="background:#F1F7F2"><div><b>dev.sh</b><div class="small">server · admin</div></div><div class="fan"><i class="wedge on">3340</i><i class="wedge on">5181</i></div></div>
+<div class="row"><div><b>docs</b><div class="small">docsify</div></div><div class="fan"><i class="wedge">8766</i></div></div>
+</div></div><div class="cap"><b>6 端口扇</b><i>扇形竖条 · 强调「一次多开」</i></div></div>
+
+</div>
+</body></html>

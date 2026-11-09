@@ -231,9 +231,9 @@ body,
   min-height: 0;
 }
 .list {
-  width: 424px;
-  flex: 0 1 424px;
-  min-width: 300px;
+  width: 560px;
+  flex: 0 1 560px;
+  min-width: 320px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -309,7 +309,7 @@ body,
 
 .row {
   display: grid;
-  grid-template-columns: 1fr 96px 44px 62px;
+  grid-template-columns: minmax(120px, 1fr) 92px 44px 62px minmax(120px, 168px);
   align-items: stretch;
   border-top: 1px solid var(--hair);
   cursor: pointer;
@@ -321,7 +321,7 @@ body,
   color: inherit;
   font-family: inherit;
 }
-.row > div {
+.row > .nm {
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1118,3 +1118,283 @@ body,
   align-items: center;
   gap: 8px;
 }
+
+/* ── 夜间模式选中行 ──────────────────────────────────────────────
+   暗底上做「整条反白」会像另一个主题漏进来（浅底深字，和周围全反）。
+   暗色下改成「抬起来的一格」：深灰底 + 细描边 + 左侧红条，字仍亮。 */
+.panel.dark .row.hot {
+  background: #2A2A23;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px #3B3B31;
+}
+.panel.dark .row.hot .nm {
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+.panel.dark .row.hot .nm small,
+.panel.dark .row.hot .nm .allmeta,
+.panel.dark .row.hot .st .usg {
+  color: var(--mut);
+}
+.panel.dark .row.hot .st {
+  color: var(--ink);
+  border-left-color: var(--hair);
+}
+.panel.dark .row.hot .au,
+.panel.dark .row.hot .ctl {
+  border-left-color: var(--hair);
+}
+.panel.dark .row.hot .ln {
+  color: #ff9d8f;
+}
+.panel.dark .row.hot .auto {
+  border-color: #4A4A40;
+  color: var(--mut);
+}
+.panel.dark .row.hot .act {
+  color: var(--ink);
+}
+.panel.dark .row.hot .act.stop {
+  color: #ff8a7a;
+}
+.panel.dark .row.hot .nol {
+  color: var(--mut);
+}
+
+/* ── 列表最后一列：最近 3 行输出 ────────────────────────────────
+   一行的信息密度已经很高，这列是「扫一眼知道它在说什么」，
+   所以字号压到 9.5px、等宽、三行封顶，超出直接省略。 */
+.row .tail {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  min-width: 0;
+  padding: 3px 8px 3px 10px;
+  border-left: 1px solid var(--hair);
+  font: 400 9.5px/1.28 var(--mono);
+  color: var(--mut);
+  overflow: hidden;
+}
+.row .tail span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row .tail .nil {
+  color: #A8A79F;
+  font-style: italic;
+}
+
+.panel.dark .row .tail .nil {
+  color: #6E6E63;
+}
+.row.live:not(.hot) .tail {
+  color: #3F5A49;
+}
+.panel.dark .row.live:not(.hot) .tail {
+  color: #8FA894;
+}
+.row.hot .tail {
+  color: rgba(255, 255, 255, 0.58);
+  border-left-color: rgba(255, 255, 255, 0.22);
+}
+.row.hot .tail .nil {
+  color: rgba(255, 255, 255, 0.28);
+}
+.panel.dark .row.hot .tail {
+  color: #B9B8AE;
+  border-left-color: var(--hair);
+}
+.panel.dark .row.hot .tail .nil {
+  color: #4A4A40;
+}
+
+/* 窗口窄的时候让位给名字：这一列先藏起来 */
+@media (max-width: 1180px) {
+  .row {
+    grid-template-columns: minmax(120px, 1fr) 92px 44px 62px;
+  }
+  .row .tail {
+    display: none;
+  }
+}
+
+/* ── 「全量」选中时：右侧按成员分栏 ──────────────────────────────
+   每个成员一列，各自一个抬头（名字 + 状态），各自滚动到最新。
+   分栏是横向滚动的：成员超过三四个时不让每列窄到读不出字。 */
+.side-b.multi {
+  display: flex;
+  align-items: stretch;
+  padding: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.side-b.multi .mcol {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 232px;
+  min-height: 0;
+  border-right: 1px solid var(--hair);
+}
+.side-b.multi .mcol:last-child {
+  border-right: 0;
+}
+.side-b.multi .mh {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--hot);
+  font: 700 10px/1.5 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink);
+}
+.side-b.multi .mh b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-b.multi .mh em {
+  flex-shrink: 0;
+  font: 400 9.5px/1.5 var(--mono);
+  letter-spacing: 0;
+  color: var(--mut);
+}
+.side-b.multi .mb {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 10px 10px;
+  font: 400 10.5px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.side-b.multi .mb .nil {
+  color: var(--mut);
+  font-style: italic;
+}
+.panel.dark .side-b.multi .mh {
+  background: var(--sidetitle);
+  color: var(--ink);
+}
+
+
+/* ── 端口筹码卡片（方案 2） ───────────────────────────────── */
+.row { display: block; padding: 0; }
+.row .chd { display: flex; align-items: center; gap: 8px; padding: 7px 10px 0; min-width: 0; }
+.row .cname { font: 700 13px/1.25 inherit; letter-spacing: .01em; white-space: nowrap; }
+.row .ccmd {
+  font: 500 11.5px/1.25 var(--mono); color: var(--mut);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto;
+}
+.row .cst {
+  margin-left: auto; display: flex; align-items: center; gap: 6px;
+  font: 600 11.5px/1 var(--mono); white-space: nowrap; flex: 0 0 auto;
+}
+.row .cst em { font: 500 11px/1 var(--mono); color: var(--mut); font-style: normal; }
+.row .cst .dot { width: 7px; height: 7px; border-radius: 50%; background: #b7b6ae; flex: 0 0 auto; }
+.row .cst.g .dot { background: #17a34a; }
+.row .cst.blocked .dot { background: var(--red); }
+.row .cst.starting .dot, .row .cst.stopping .dot { background: #d9a521; }
+.row .au { padding: 0; border: 0; margin: 0; }
+.row .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px 8px; }
+.row .chip {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 2px 9px;
+  border: 1px solid var(--ink); border-radius: 2px; background: transparent; color: var(--ink);
+  font: 600 11.5px/1 var(--mono); cursor: pointer;
+}
+.row .chip:hover { background: var(--ink); color: var(--paper); }
+.row .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--mut); flex: 0 0 auto; }
+.row .chip.on { border-color: var(--live-edge); }
+.row .chip.on .dot { background: #17a34a; }
+.row .chip small { font: 500 11px/1 inherit; color: var(--mut); font-style: normal; letter-spacing: .02em; }
+.row .chip:hover small { color: var(--paper); opacity: .8; }
+.row .chip i { font-style: normal; color: var(--red); }
+.row .chips .usg { margin-left: auto; font: 500 11px/1 var(--mono); color: var(--mut); }
+.row .tail {
+  border-top: 1px solid var(--hair); padding: 5px 10px 7px;
+  font: 500 11.5px/1.45 var(--mono); color: var(--mut);
+}
+.row.live { box-shadow: inset 3px 0 0 var(--live-edge); }
+.row.live:not(.hot) { background: var(--live-bg); }
+.row.hot { background: var(--ink); color: var(--paper); }
+.row.hot .cname, .row.hot .cst { color: var(--paper); }
+.row.hot .ccmd, .row.hot .cst em, .row.hot .tail, .row.hot .chips .usg, .row.hot .chip small { color: rgba(255, 255, 255, .68); }
+.row.hot .chip { border-color: rgba(255, 255, 255, .55); color: var(--paper); }
+.row.hot .chip:hover { background: var(--paper); color: var(--ink); }
+.panel.dark .row.hot { background: #2A2A23; color: var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
+.panel.dark .row.hot .cname, .panel.dark .row.hot .cst { color: var(--ink); }
+.panel.dark .row.hot .ccmd, .panel.dark .row.hot .cst em,
+.panel.dark .row.hot .tail, .panel.dark .row.hot .chips .usg,
+.panel.dark .row.hot .chip small { color: var(--mut); }
+.panel.dark .row.hot .chip { border-color: var(--mut); color: var(--ink); }
+
+
+/* ── 三栏：左列（服务列表 + 左下 DEVDECK 日志）/ 拖拽条 / 右侧输出 ── */
+.split { display: grid; align-items: stretch; min-height: 0; overflow: hidden; }
+.col-l { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.split .list { flex: 1 1 auto; width: auto; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+.hbar { height: 7px; flex: 0 0 auto; cursor: row-resize; background: var(--paper); border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair); }
+.hbar:hover { background: var(--hot); }
+.vbar { cursor: col-resize; background: var(--paper); border-left: 1px solid var(--hair); border-right: 2px solid var(--ink); }
+.vbar:hover { background: var(--hot); }
+.apane { display: flex; flex-direction: column; min-height: 0; flex: 0 0 auto; }
+.apane-h {
+  display: flex; align-items: center; gap: 8px; height: 26px; flex: 0 0 auto;
+  padding: 0 10px; border-bottom: 1px solid var(--hair);
+  font: 600 11px/1 var(--mono); letter-spacing: .16em; color: var(--mut);
+}
+.apane-h b { color: var(--ink); letter-spacing: .18em; }
+.apane-h span { margin-left: auto; letter-spacing: 0; color: var(--mut); }
+.apane-h .mini { min-height: 20px; padding: 0 7px; font-size: 11px; }
+.apane-b { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 0 6px; font: 500 11.5px/1.5 var(--mono); }
+.apane-b .al { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 8px; padding: 1px 10px; }
+.apane-b .al time { color: var(--mut); }
+.apane-b .al span { color: var(--ink); overflow-wrap: anywhere; }
+.apane-b .none { padding: 8px 10px; color: var(--mut); }
+.panel.dark .hbar, .panel.dark .vbar { background: var(--paper); }
+.panel.dark .hbar:hover, .panel.dark .vbar:hover { background: var(--hot); }
+
+
+/* ── 顶部收紧（用户反馈：占地太高） ───────────────────────── */
+.mast { padding: 7px 14px 5px; }
+.count { align-items: center; gap: 9px; padding: 0 14px 6px; }
+.count .big { font-size: 34px; margin-bottom: 0; letter-spacing: -0.03em; }
+.count .ct { padding-top: 0; flex-direction: row; align-items: baseline; gap: 8px; }
+.count .ct span { font-size: 10.5px; letter-spacing: .16em; }
+.count .ct span + span { letter-spacing: .14em; }
+.find { padding: 0 14px 7px; }
+
+
+/* ── 卡片/三栏修正：列表可滚、日志面板可见、按钮不挤 ───────── */
+.split { grid-template-rows: minmax(0, 1fr); }
+.col-l { height: 100%; min-height: 0; overflow: hidden; }
+.split .list { flex: 1 1 0; min-height: 0; }
+.apane { flex: 0 0 auto; min-height: 0; overflow: hidden; }
+.apane-b { overflow-y: auto; }
+.row .ctl { flex: 0 0 auto; width: auto; border: 0; padding: 0; }
+.row .act { width: auto; min-width: 62px; padding: 0 8px; }
+.row .tail { display: flex; flex-direction: column; gap: 1px; max-height: 58px; overflow: hidden; }
+.row .tail span {
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+
+/* ── 卡片收口：名称行可换行，窄列不挤 ─────────────────────── */
+.row .chd { flex-wrap: wrap; row-gap: 3px; }
+.row .cname { flex: 0 0 auto; }
+.row .ccmd { flex: 1 1 90px; }
+.row .cst { flex: 0 0 auto; }
+.row .chips { padding-top: 4px; }
+
+
+/* ── 窄列防挤压：状态文字可截断，按钮区不被压 ─────────────── */
+.row .cst { margin-left: auto; min-width: 0; overflow: hidden; flex: 1 1 auto; justify-content: flex-end; }
+.row .cst em { overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+.row .au { flex: 0 0 auto; }
+.row .ctl { flex: 0 0 auto; }

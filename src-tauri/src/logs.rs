@@ -141,3 +141,53 @@ mod tests {
         assert!(b.lines[0].ends_with('…'));
     }
 }
+
+/// 单个日志文件的上限：超过就不再往后写（避免跑一周变成几个 G），
+/// 读的时候只取尾部，旧内容丢不丢都不影响面板。
+const FILE_CAP: u64 = 4 * 1024 * 1024;
+
+pub fn append_to_file(path: &std::path::Path, text: &str) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > FILE_CAP {
+            return;
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
+pub fn read_tail(path: &std::path::Path, n: usize) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.len() > n {
+        lines = lines.split_off(lines.len() - n);
+    }
+    lines.into_iter().map(|l| l.to_string()).collect()
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn file_tail_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("devdeck-log-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("svc.log");
+        let _ = std::fs::remove_file(&p);
+        append_to_file(&p, "one\n");
+        append_to_file(&p, "two\nthree");
+        assert_eq!(read_tail(&p, 2), vec!["two".to_string(), "three".to_string()]);
+        assert_eq!(read_tail(&p, 9).len(), 3);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn missing_log_file_reads_empty() {
+        let p = std::env::temp_dir().join("devdeck-nope-xyz.log");
+        let _ = std::fs::remove_file(&p);
+        assert!(read_tail(&p, 5).is_empty());
+    }
+}

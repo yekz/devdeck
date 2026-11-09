@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::podman::{self, Container};
 use crate::proc;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,26 +31,49 @@ pub const PODMAN_BACKOFF_MS: u64 = 120_000;
 /// 只杀一次就立刻启动，很容易被 vite 的 strictPort 撞回 EADDRINUSE：进程退出、句柄回收、
 /// 端口从 LISTENING 消失之间有几十到几百毫秒的窗口。最多三轮，仍然占着就返回 false。
 pub fn force_free_port(port: u16) -> bool {
+    force_free_port_for(port, "")
+}
+
+/// 同上，但每一步都写进 DevDeck 日志：谁占着端口、杀了哪些 pid、等了多久、最后空没空。
+/// 强启是唯一会「主动结束别人进程」的动作，用户必须能在日志里看清楚到底动了谁。
+pub fn force_free_port_for(port: u16, label: &str) -> bool {
+    let say = |msg: String| {
+        if !label.is_empty() {
+            crate::applog::log(format!("{label} · {msg}"));
+        }
+    };
     if !proc::probe_port(port) {
+        say(format!("端口 {port} 本来就空着"));
         return true;
     }
-    for _ in 0..3 {
+    for round in 1..=3u32 {
         let pids = proc::port_owner_pids(port);
         if pids.is_empty() {
-            // 认不出占用者，再等也没意义——如实回报，让界面提示用户手动处理
+            say(format!(
+                "端口 {port} 还在监听，但查不到占用它的进程（可能权限不够）"
+            ));
             return false;
         }
-        for pid in pids {
-            proc::kill_tree(pid);
+        let list = pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、");
+        say(format!("端口 {port} 被 pid {list} 占着，开始结束它（第 {round} 轮）"));
+        for pid in &pids {
+            proc::kill_tree(*pid);
+            say(format!("已结束 pid {pid}（taskkill /T /F）"));
         }
         let start = std::time::Instant::now();
         while proc::probe_port(port) && start.elapsed() < Duration::from_millis(1500) {
             std::thread::sleep(Duration::from_millis(100));
         }
         if !proc::probe_port(port) {
+            say(format!(
+                "端口 {port} 已释放（{:.1}s）",
+                start.elapsed().as_secs_f32()
+            ));
             return true;
         }
+        say(format!("端口 {port} 第 {round} 轮还没释放，再试一次"));
     }
+    say(format!("3 轮之后端口 {port} 仍被占用"));
     false
 }
 
@@ -87,6 +110,38 @@ pub fn group_name(kind: &str, project: &str) -> String {
 /// 全局分组永远排第一，其余按名字排
 pub fn group_sort_key(name: &str) -> (bool, String) {
     (name != GLOBAL_GROUP, name.to_string())
+}
+
+pub fn all_ports(def: &ServiceDef) -> Vec<u16> {
+    if let Some(entries) = &def.entries {
+        if !entries.is_empty() {
+            return entries.iter().map(|e| e.port).collect();
+        }
+    }
+    if let Some(list) = &def.ports {
+        if !list.is_empty() {
+            return list.clone();
+        }
+    }
+    def.port.into_iter().collect()
+}
+
+/// 一个脚本拉起多个服务时，声明的端口全在听才算就绪
+/// vite/nuxt 之类默认只绑 `::1`。配置里写的是 127.0.0.1 时，点开就是空页面，
+/// 所以按实际监听改主机名：只有 IPv6 活着就换成 localhost（浏览器能解析到 ::1）。
+pub fn reachable_url(port: u16, url: Option<&str>) -> Option<String> {
+    let url = url?;
+    if !url.contains("127.0.0.1") {
+        return Some(url.to_string());
+    }
+    if proc::probe_host("127.0.0.1", port) || !proc::probe_host("::1", port) {
+        return Some(url.to_string());
+    }
+    Some(url.replace("127.0.0.1", "localhost"))
+}
+
+pub fn ports_ready(ports: &[u16]) -> bool {
+    ports.iter().all(|p| proc::probe_port(*p))
 }
 
 pub fn first_port(ports: &str) -> Option<u16> {
@@ -170,6 +225,8 @@ struct Svc {
     project: String,
     project_path: Option<String>,
     def: ServiceDef,
+    /// 声明式日志文件：路径 → 已读到的字节偏移
+    file_tails: HashMap<String, u64>,
     order: usize,
     state: String,
     owner: String,
@@ -313,6 +370,7 @@ impl Registry {
 
     fn fresh_svc(&self, id: String, def: &ServiceDef, project: &DiscoveredProject, order: usize) -> Svc {
         Svc {
+            file_tails: HashMap::new(),
             id,
             kind: def.kind.clone(),
             name: def.name.clone().unwrap_or_else(|| def.id.clone()),
@@ -371,7 +429,17 @@ impl Registry {
             match adoption(alive, port_ok, url_ok) {
                 Adoption::Running => {
                     let port = self.services[i].def.port;
+                    // 认领的进程拿不到 stdout，但上次写的日志文件还在：先灌进缓冲，
+                    // 右侧面板和列表的「最近 3 行」才不会一片空白。
+                    let hist = crate::logs::read_tail(&crate::config::log_path(&id), 200);
                     let svc = &mut self.services[i];
+                    if !hist.is_empty() {
+                        if let Ok(mut buf) = svc.logs.lock() {
+                            for line in hist {
+                                buf.write(&format!("{line}\n"));
+                            }
+                        }
+                    }
                     svc.state = "running".into();
                     svc.pid = Some(rec.pid);
                     svc.started_at = rec.started_at;
@@ -569,9 +637,76 @@ impl Registry {
         for id in stale_runtimes {
             self.runtimes.remove(&id);
         }
+        self.pump_log_files();
         self.health_sweep(visible);
         self.handle_restarts();
         self.run_auto_start_once();
+    }
+
+    /// 追接入方声明的日志文件（devdeck.json 的 logFiles）。
+    /// 这条路对「外部启动、被 DevDeck 认领」的进程同样有效——那种情况拿不到 stdout。
+    fn pump_log_files(&mut self) {
+        for svc in self.services.iter_mut() {
+            if svc.kind != "command" {
+                continue;
+            }
+            if svc.state != "running" && svc.state != "starting" {
+                continue;
+            }
+            let patterns = match &svc.def.log_files {
+                Some(p) if !p.is_empty() => p.clone(),
+                _ => continue,
+            };
+            let base = match &svc.project_path {
+                Some(p) => PathBuf::from(p),
+                None => continue,
+            };
+            for pat in patterns {
+                for path in expand_log_files(&base, &pat) {
+                    let key = path.to_string_lossy().to_string();
+                    let len = match std::fs::metadata(&path) {
+                        Ok(m) => m.len(),
+                        Err(_) => continue,
+                    };
+                    // 第一次见到这个文件：只回看最后 32KB，别把历史一次性灌进来
+                    let mut off = match svc.file_tails.get(&key) {
+                        Some(v) => *v,
+                        None => len.saturating_sub(32 * 1024),
+                    };
+                    if len < off {
+                        off = 0; // 文件被轮转/截断
+                    }
+                    if len == off {
+                        continue;
+                    }
+                    let mut f = match std::fs::File::open(&path) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    };
+                    if f.seek(SeekFrom::Start(off)).is_err() {
+                        continue;
+                    }
+                    let mut buf = Vec::new();
+                    if f.take(256 * 1024).read_to_end(&mut buf).is_err() {
+                        continue;
+                    }
+                    let tag = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "log".to_string());
+                    let text = String::from_utf8_lossy(&buf);
+                    let mut logs = svc.logs.lock().unwrap();
+                    for line in text.split('\n') {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        logs.write(&format!("[{tag}] {line}\n"));
+                    }
+                    drop(logs);
+                    svc.file_tails.insert(key, off + buf.len() as u64);
+                }
+            }
+        }
     }
 
     /// 定时探活：状态是「运行中」不代表服务还能用（进程可能还在、socket 已经不应答了）。
@@ -592,11 +727,11 @@ impl Registry {
             let id = svc.id.clone();
             let name = svc.name.clone();
             let url = svc.url.clone().or_else(|| svc.def.url.clone());
-            let port = svc.def.port;
+            let ports = all_ports(&svc.def);
             let managed = svc.def.port_check.as_deref() != Some("self");
-            let ok = match (url.as_deref(), port) {
-                (Some(u), _) => proc::http_ok(u, 900),
-                (None, Some(p)) if managed => proc::probe_port(p),
+            let ok = match url.as_deref() {
+                Some(u) => proc::http_ok(u, 900),
+                None if managed && !ports.is_empty() => ports_ready(&ports),
                 _ => true,
             };
             self.services[i].last_health_ms = now;
@@ -643,7 +778,8 @@ impl Registry {
 
     fn poll_one(&mut self, i: usize) -> PollOutcome {
         let mut out = PollOutcome::default();
-        let total_ports = self.services[i].def.port;
+        let declared = all_ports(&self.services[i].def);
+        let total_ports = declared.first().copied();
         let svc = &mut self.services[i];
         if svc.kind != "command" {
             return out;
@@ -680,8 +816,8 @@ impl Registry {
         match svc.state.as_str() {
             "starting" => {
                 let ready_by_regex = svc.ready_seen.load(Ordering::SeqCst);
-                let ready_by_port = total_ports.map(proc::probe_port).unwrap_or(false);
-                let ready_by_grace = total_ports.is_none()
+                let ready_by_port = !declared.is_empty() && ports_ready(&declared);
+                let ready_by_grace = declared.is_empty()
                     && svc.def.ready_regex.is_none()
                     && now_ms().saturating_sub(svc.started_at) > 3_000;
                 // 声明了 url 的服务，只有真的能应答 HTTP 才算起来。
@@ -697,20 +833,33 @@ impl Registry {
                     crate::applog::log(format!(
                         "{} 就绪（{why}{}）",
                         svc.name,
-                        total_ports.map(|p| format!("，端口 {p}")).unwrap_or_default()
+                        if declared.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "，端口 {}",
+                                declared.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" + ")
+                            )
+                        }
                     ));
                     svc.state = "running".into();
                     svc.since = now_ms();
-                    svc.detail = match (svc.pid, total_ports) {
-                        (Some(pid), Some(port)) => format!("pid {pid} · 端口 {port} 监听中"),
-                        (Some(pid), None) => format!("pid {pid}"),
-                        (None, Some(port)) => format!("端口 {port} 监听中"),
-                        _ => String::new(),
+                    let port_text = declared.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" + ");
+                    svc.detail = match svc.pid {
+                        Some(pid) if !port_text.is_empty() => format!("pid {pid} · 端口 {port_text} 监听中"),
+                        Some(pid) => format!("pid {pid}"),
+                        None if !port_text.is_empty() => format!("端口 {port_text} 监听中"),
+                        None => String::new(),
                     };
-                    svc.status = total_ports.map(|p| format!("端口 {p} 监听中")).unwrap_or_default();
+                    svc.status = if port_text.is_empty() {
+                        String::new()
+                    } else {
+                        format!("端口 {port_text} 监听中")
+                    };
                     svc.error_line = None;
                 } else if now_ms().saturating_sub(svc.started_at) > START_TIMEOUT_MS {
-                    let port = total_ports.map(|p| p.to_string()).unwrap_or_else(|| "—".into());
+                    let port = declared.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" + ");
+                    let port = if port.is_empty() { "—".to_string() } else { port };
                     crate::applog::log(format!("{} 启动超时：端口 {port} 未就绪", svc.name));
                     svc.state = "error".into();
                     svc.error_line = Some(format!("启动超时：端口 {port} 未就绪"));
@@ -825,8 +974,16 @@ impl Registry {
                     .into_iter()
                     .chain(self.services[idx].port)
                     .collect();
+                let name = self.services[idx].name.clone();
+                let ports_desc = ports
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                crate::applog::log(format!("强启 {name}：先清理端口 {ports_desc} 上的占用进程"));
                 for port in ports {
-                    if !force_free_port(port) {
+                    if !force_free_port_for(port, &format!("强启 {name}")) {
+                        crate::applog::log(format!("强启 {name}：端口 {port} 没清干净，放弃启动"));
                         let svc = &mut self.services[idx];
                         svc.state = "blocked".into();
                         svc.detail = format!("端口 {port} 仍被占用");
@@ -836,6 +993,7 @@ impl Registry {
                         };
                     }
                 }
+                crate::applog::log(format!("强启 {name}：端口已空，开始启动"));
                 self.services[idx].blocked = None;
                 if let Some(svc) = self.services.get_mut(idx) {
                     if svc.owner == "external" {
@@ -978,8 +1136,12 @@ impl Registry {
         }
         // 接入方可以自己在脚本里回收端口（portCheck: "self"），那就别管
         let self_managed = self.services[idx].def.port_check.as_deref() == Some("self");
-        let port_check = if self_managed { None } else { self.services[idx].def.port };
-        if let Some(port) = port_check {
+        let port_check = if self_managed {
+            Vec::new()
+        } else {
+            all_ports(&self.services[idx].def)
+        };
+        for port in port_check {
             if proc::probe_port(port) {
                 let pids = proc::port_owner_pids(port);
                 let svc = &mut self.services[idx];
@@ -1018,7 +1180,7 @@ impl Registry {
         let def_port = if self.services[idx].def.port_check.as_deref() == Some("self") {
             None
         } else {
-            self.services[idx].def.port
+            all_ports(&self.services[idx].def).first().copied()
         };
         if !cwd.is_dir() {
             let msg = format!("工作目录不存在：{}", cwd.to_string_lossy());
@@ -1053,14 +1215,15 @@ impl Registry {
             Ok(mut child) => {
                 let pid = child.id();
                 crate::applog::log(format!(
-                    "启动 {}（pid {pid}，{}）→ {}",
+                    "已拉起 {}：pid {pid}，shell={shell}，cwd={}，命令={cmd}",
                     self.services[idx].name,
-                    shell,
-                    cmd
+                    cwd.to_string_lossy()
                 ));
                 let ready = Arc::new(AtomicBool::new(false));
                 let logs = self.services[idx].logs.clone();
-                attach_readers(&mut child, logs, ready.clone(), ready_regex);
+                let log_file = crate::config::log_path(&self.services[idx].id);
+                let _ = std::fs::remove_file(&log_file);
+                attach_readers(&mut child, logs, ready.clone(), ready_regex, Some(log_file));
                 let svc = &mut self.services[idx];
                 if let Ok(mut buf) = svc.logs.lock() {
                     buf.clear();
@@ -1109,14 +1272,16 @@ impl Registry {
                     svc.child = None;
                 }
                 proc::kill_tree(pid);
-                crate::applog::log(format!("停止 {}（pid {pid}）", self.services[idx].name));
+                let name = self.services[idx].name.clone();
+                crate::applog::log(format!("停止 {name}：pid {pid} 连同子进程一起结束（taskkill /T /F）"));
                 let sweep = should_sweep_port(
                     self.services[idx].def.port,
                     self.services[idx].def.port_check.as_deref() == Some("self"),
                 );
                 if let Some(port) = sweep {
                     if proc::probe_port(port) {
-                        force_free_port(port);
+                        crate::applog::log(format!("停止 {name}：进程走了但端口 {port} 还被占着，顺手清掉"));
+                        force_free_port_for(port, &format!("停止 {name}"));
                     }
                 }
                 self.runtimes.remove(&id);
@@ -1161,6 +1326,46 @@ impl Registry {
                 svc.state = "stopped".into();
             }
         }
+    }
+
+    /// 列表最后一列：最近 3 行输出。批量行把成员各自最后一行拼起来，成员行取自己的。
+    fn tail_of(&self, svc: &Svc, batch: bool, members: &[String]) -> Vec<String> {
+        let clean = |lines: Vec<String>| -> Vec<String> {
+            lines
+                .into_iter()
+                .map(|l| crate::logs::strip_ansi(&l).trim_end().to_string())
+                .filter(|l| !l.trim().is_empty())
+                .collect()
+        };
+        if !batch {
+            if svc.kind != "command" {
+                return Vec::new();
+            }
+            let lines = svc.logs.lock().map(|b| b.snapshot(3)).unwrap_or_default();
+            return clean(lines);
+        }
+        let mut out: Vec<String> = Vec::new();
+        for member in members {
+            let Some(mi) = self.member_idx_of(svc, member) else { continue };
+            let m = &self.services[mi];
+            if m.kind != "command" {
+                continue;
+            }
+            let last = m
+                .logs
+                .lock()
+                .map(|b| b.snapshot(1))
+                .unwrap_or_default()
+                .into_iter()
+                .find(|l| !l.trim().is_empty());
+            if let Some(line) = last {
+                out.push(format!("{} {}", m.name, line.trim_end()));
+            }
+        }
+        if out.len() > 3 {
+            out = out.split_off(out.len() - 3);
+        }
+        out
     }
 
     fn view(&self, svc: &Svc) -> ServiceView {
@@ -1209,7 +1414,64 @@ impl Registry {
         } else {
             (svc.state.clone(), svc.detail.clone(), svc.can_start(), svc.can_stop())
         };
+        let tail = self.tail_of(svc, batch, &members);
+        // 一个脚本可能起多个服务：端口全列出来，跑着的时候再带上进程树里的 pid
+        let mut ports = all_ports(&svc.def);
+        if batch {
+            ports.clear();
+            for m in &members {
+                if let Some(mi) = self.member_idx_of(svc, m) {
+                    ports.extend(all_ports(&self.services[mi].def));
+                }
+            }
+            ports.sort_unstable();
+            ports.dedup();
+        }
+        let entries: Vec<ServiceEntry> = if batch {
+            Vec::new()
+        } else {
+            match &svc.def.entries {
+                Some(list) if !list.is_empty() => list
+                    .iter()
+                    .map(|e| ServiceEntry {
+                        port: e.port,
+                        label: e.label.clone(),
+                        url: reachable_url(e.port, e.url.as_deref()),
+                        live: proc::probe_port(e.port),
+                    })
+                    .collect(),
+                _ => ports
+                    .iter()
+                    .map(|p| ServiceEntry {
+                        port: *p,
+                        label: None,
+                        url: reachable_url(*p, svc.url.as_deref()),
+                        live: proc::probe_port(*p),
+                    })
+                    .collect(),
+            }
+        };
+        let pids: Vec<u32> = if !batch && svc.state == "running" {
+            match svc.pid {
+                Some(pid) => {
+                    let mut list = vec![pid];
+                    for d in proc::descendants(pid) {
+                        if !list.contains(&d) {
+                            list.push(d);
+                        }
+                    }
+                    list
+                }
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
         ServiceView {
+            tail,
+            ports,
+            pids,
+            entries,
             id: svc.id.clone(),
             kind: svc.kind.clone(),
             name: svc.name.clone(),
@@ -1315,8 +1577,12 @@ impl Registry {
                             blocked_port: None,
                             blocked_pid: None,
                             blocked_pids: Vec::new(),
+                            ports: Vec::new(),
+                            pids: Vec::new(),
+                            entries: Vec::new(),
                             cpu_pct: None,
                             mem_bytes: None,
+                            tail: Vec::new(),
                         }
                     }),
             );
@@ -1369,11 +1635,18 @@ struct PollOutcome {
     runtime_gone: bool,
 }
 
-fn attach_readers(child: &mut Child, logs: Arc<Mutex<LogBuffer>>, ready: Arc<AtomicBool>, regex: Option<String>) {
+fn attach_readers(
+    child: &mut Child,
+    logs: Arc<Mutex<LogBuffer>>,
+    ready: Arc<AtomicBool>,
+    regex: Option<String>,
+    file: Option<std::path::PathBuf>,
+) {
     if let Some(stdout) = child.stdout.take() {
         let logs = logs.clone();
         let ready = ready.clone();
         let regex = regex.clone();
+        let file = file.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
@@ -1385,16 +1658,23 @@ fn attach_readers(child: &mut Child, logs: Arc<Mutex<LogBuffer>>, ready: Arc<Ato
                 if let Ok(mut buf) = logs.lock() {
                     buf.write(&format!("{line}\n"));
                 }
+                if let Some(path) = file.as_deref() {
+                    crate::logs::append_to_file(path, &format!("{line}\n"));
+                }
             }
         });
     }
     if let Some(stderr) = child.stderr.take() {
         let logs = logs.clone();
+        let file = file.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut buf) = logs.lock() {
                     buf.write(&format!("{line}\n"));
+                }
+                if let Some(path) = file.as_deref() {
+                    crate::logs::append_to_file(path, &format!("{line}\n"));
                 }
             }
         });
@@ -1597,5 +1877,106 @@ mod tests {
         std::env::set_var("DEVDECK_BASH", r"C:\Windows\System32\cmd.exe");
         assert_eq!(bash_path(), r"C:\Windows\System32\cmd.exe");
         std::env::remove_var("DEVDECK_BASH");
+    }
+}
+
+
+
+/// `*` 通配（够用：只处理文件名里的星号，不跨目录）
+pub fn glob_match(name: &str, pat: &str) -> bool {
+    match pat.find('*') {
+        None => name == pat,
+        Some(star) => {
+            let (head, tail) = (&pat[..star], &pat[star + 1..]);
+            name.len() >= head.len() + tail.len()
+                && name.starts_with(head)
+                && name.ends_with(tail)
+                && !tail.contains('*')
+        }
+    }
+}
+
+/// 把 `scripts/tmp/*.log` 这样的声明展开成真实文件列表（相对 base）
+pub fn expand_log_files(base: &Path, pattern: &str) -> Vec<PathBuf> {
+    let pat = Path::new(pattern);
+    let full = if pat.is_absolute() {
+        pat.to_path_buf()
+    } else {
+        base.join(pat)
+    };
+    let wildcard = wildcard_part(pattern);
+    if wildcard.is_none() {
+        return if full.exists() { vec![full] } else { vec![] };
+    }
+    let dir = full.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let file_pat = wildcard.unwrap_or_default();
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if glob_match(&name, &file_pat) && entry.path().is_file() {
+                out.push(entry.path());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn wildcard_part(pattern: &str) -> Option<String> {
+    let file = pattern.rsplit(['/', '\\']).next()?.to_string();
+    if file.contains('*') {
+        Some(file)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod logfile_tests {
+    use super::*;
+
+    #[test]
+    fn glob_matches_star_suffix() {
+        assert!(glob_match("server.log", "*.log"));
+        assert!(glob_match("admin.log", "*.log"));
+        assert!(!glob_match("admin.txt", "*.log"));
+        assert!(glob_match("server.log", "server.log"));
+        assert!(!glob_match("server.log.1", "*.log"));
+    }
+
+    #[test]
+    fn expand_finds_files_by_pattern() {
+        let dir = std::env::temp_dir().join(format!("devdeck-glob-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("tmp"));
+        std::fs::write(dir.join("tmp/server.log"), "a").unwrap();
+        std::fs::write(dir.join("tmp/admin.log"), "b").unwrap();
+        std::fs::write(dir.join("tmp/readme.txt"), "c").unwrap();
+        let files = expand_log_files(&dir, "tmp/*.log");
+        assert_eq!(files.len(), 2, "{files:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expand_missing_file_is_empty() {
+        let dir = std::env::temp_dir();
+        assert!(expand_log_files(&dir, "no-such-file-xyz.log").is_empty());
+    }
+
+    #[test]
+    fn reachable_url_leaves_other_hosts_alone() {
+        assert_eq!(
+            reachable_url(8080, Some("http://example.com:8080/x")),
+            Some("http://example.com:8080/x".to_string())
+        );
+        assert_eq!(reachable_url(8080, None), None);
+    }
+
+    #[test]
+    fn reachable_url_keeps_ipv4_when_nothing_listens() {
+        assert_eq!(
+            reachable_url(59999, Some("http://127.0.0.1:59999/")),
+            Some("http://127.0.0.1:59999/".to_string())
+        );
     }
 }

@@ -150,3 +150,42 @@ mod tests {
         assert!(!s.ui.launch_at_login);
     }
 }
+
+/// 每个服务的输出落在 `%APPDATA%\DevDeck\logs\<id>.log`。
+/// 进程被 DevDeck 收编（认领）之后拿不到它的 stdout，但历史还在，面板不至于一片「无输出」。
+pub fn logs_dir() -> PathBuf {
+    let dir = user_data_dir().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// 服务 id 里带反斜杠和冒号（`command:E:\projects\x:dev`），不能直接当文件名。
+pub fn log_path(id: &str) -> PathBuf {
+    let mut safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.len() > 90 {
+        safe.truncate(90);
+    }
+    logs_dir().join(format!("{safe}.log"))
+}
+
+#[cfg(test)]
+mod logpath_tests {
+    use super::*;
+
+    #[test]
+    fn log_path_is_filesystem_safe() {
+        let p = log_path("command:E:\\projects\\x:dev");
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!name.contains(':') && !name.contains('\\'), "{name}");
+        assert!(name.ends_with(".log"));
+    }
+}
