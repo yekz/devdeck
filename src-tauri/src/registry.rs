@@ -929,7 +929,19 @@ impl Registry {
                 continue;
             }
             if !dead {
-                crate::applog::log(format!("{} 探活没应答（{next_fails}/{HEALTH_FAILS}）", name));
+                let tried = match url.as_deref() {
+                    Some(u) => u.to_string(),
+                    None => ports
+                        .iter()
+                        .map(|p| format!(":{p}"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                };
+                crate::applog::log(format!(
+                    "{} 探活没应答（{next_fails}/{HEALTH_FAILS}，试过 {}）",
+                    name,
+                    if tried.is_empty() { "无端口" } else { &tried }
+                ));
                 continue;
             }
             let restart = auto_restart_wanted(&self.settings, &id, &self.services[i].def);
