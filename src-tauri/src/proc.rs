@@ -46,6 +46,52 @@ pub fn wait_for_port(port: u16, timeout_ms: u64, interval_ms: u64) -> bool {
     }
 }
 
+/// 从 URL 里取 (host, port, path)。只认 http://，https 不做（本地服务没有证书需求）。
+pub fn parse_http_target(url: &str) -> Option<(String, u16, String)> {
+    let rest = url.trim().strip_prefix("http://")?;
+    let (hostport, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()?),
+        None => (hostport.to_string(), 80),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, path.to_string()))
+}
+
+fn http_request(host: &str, port: u16, path: &str, timeout_ms: u64) -> Option<String> {
+    let ip: IpAddr = host.parse().ok()?;
+    let addr = SocketAddr::new(ip, port);
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
+    use std::io::{Read, Write};
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).ok()?;
+    if n == 0 {
+        // 端口在听但一个字节都不回：多半是已经坏掉、只剩 socket 的僵尸进程
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf[..n]).to_string())
+}
+
+/// 服务的 HTTP 是否真的能应答。`false` = 没人监听 或 连上了但不应答。
+pub fn http_ok(url: &str, timeout_ms: u64) -> bool {
+    let Some((host, port, path)) = parse_http_target(url) else {
+        return false;
+    };
+    match http_request(&host, port, &path, timeout_ms) {
+        Some(head) => head.starts_with("HTTP/"),
+        None => false,
+    }
+}
+
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -143,6 +189,61 @@ pub fn port_owner_pid(port: u16) -> Option<u32> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn parse_http_target_splits_host_port_path() {
+        assert_eq!(
+            parse_http_target("http://127.0.0.1:8767/"),
+            Some(("127.0.0.1".into(), 8767, "/".into()))
+        );
+        assert_eq!(
+            parse_http_target("http://localhost:5181/docs/a.md"),
+            Some(("localhost".into(), 5181, "/docs/a.md".into()))
+        );
+        assert_eq!(parse_http_target("http://127.0.0.1"), Some(("127.0.0.1".into(), 80, "/".into())));
+        assert_eq!(parse_http_target("https://127.0.0.1:1/"), None);
+        assert_eq!(parse_http_target("not a url"), None);
+    }
+
+    #[test]
+    fn http_ok_is_false_for_dead_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(!http_ok(&format!("http://127.0.0.1:{port}/"), 400));
+    }
+
+    #[test]
+    fn http_ok_is_false_when_port_accepts_but_never_answers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // 只 accept 不回应：正是「僵尸进程」的样子
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let _hold = c;
+                std::thread::sleep(Duration::from_millis(2000));
+            }
+        });
+        assert!(probe_port(port));
+        assert!(!http_ok(&format!("http://127.0.0.1:{port}/"), 600));
+    }
+
+    #[test]
+    fn http_ok_is_true_when_server_answers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                if let Ok(mut s) = c {
+                    use std::io::{Read, Write};
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+                }
+            }
+        });
+        assert!(http_ok(&format!("http://127.0.0.1:{port}/"), 1500));
+    }
 
     #[test]
     fn probe_port_detects_listener() {

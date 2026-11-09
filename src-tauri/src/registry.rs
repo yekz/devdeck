@@ -89,6 +89,53 @@ pub fn first_port(ports: &str) -> Option<u16> {
     host.split(',').next()?.trim().parse::<u16>().ok()
 }
 
+/// 重启后认领旧进程的三种结论。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Adoption {
+    /// 进程活着、端口在听、HTTP 也应答 → 直接显示运行中
+    Running,
+    /// 端口在听但服务不应答（僵尸进程）→ 交给「强启」让用户决定杀不杀
+    Blocked,
+    /// 进程没了或端口没在听 → 丢掉记录
+    Stale,
+}
+
+pub fn adoption(alive: bool, port_ok: bool, url_ok: bool) -> Adoption {
+    if !alive || !port_ok {
+        Adoption::Stale
+    } else if url_ok {
+        Adoption::Running
+    } else {
+        Adoption::Blocked
+    }
+}
+
+fn join_pids(pids: &[u32]) -> String {
+    pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// 「起来了」的判据。声明了 url 的服务必须 HTTP 应答，否则端口/日志命中都不算数。
+pub fn readiness(
+    url: Option<&str>,
+    http_ok: bool,
+    regex: bool,
+    port: bool,
+    grace: bool,
+) -> Option<&'static str> {
+    if url.is_some() {
+        return if http_ok { Some("HTTP 应答") } else { None };
+    }
+    if port {
+        Some("端口就绪")
+    } else if regex {
+        Some("日志命中 readyRegex")
+    } else if grace {
+        Some("宽限期到")
+    } else {
+        None
+    }
+}
+
 pub fn auto_start_wanted(settings: &Settings, id: &str, def: &ServiceDef) -> bool {
     settings.auto_start.get(id).copied().unwrap_or_else(|| def.auto_start.unwrap_or(false))
 }
@@ -293,17 +340,46 @@ impl Registry {
                 (Some(p), _) => proc::probe_port(p),
                 (None, _) => true,
             };
-            if proc::pid_alive(rec.pid) && port_ok {
-                let port = self.services[i].def.port;
-                let svc = &mut self.services[i];
-                svc.state = "running".into();
-                svc.pid = Some(rec.pid);
-                svc.started_at = rec.started_at;
-                svc.since = rec.started_at;
-                svc.detail = format!("pid {} · 上次启动后仍在运行", rec.pid);
-                svc.status = port.filter(|p| proc::probe_port(*p)).map(|p| format!("端口 {p} 监听中")).unwrap_or_default();
-            } else {
-                stale.push(id);
+            let alive = proc::pid_alive(rec.pid);
+            // 端口在听不等于服务能用：python/vite 之类的进程可能已经半死，只剩 socket 在 accept。
+            // 有 url 的话，只有真的应答 HTTP 才敢认领成「运行中」。
+            let url_ok = match self.services[i].def.url.as_deref() {
+                Some(u) => proc::http_ok(u, 1200),
+                None => true,
+            };
+            match adoption(alive, port_ok, url_ok) {
+                Adoption::Running => {
+                    let port = self.services[i].def.port;
+                    let svc = &mut self.services[i];
+                    svc.state = "running".into();
+                    svc.pid = Some(rec.pid);
+                    svc.started_at = rec.started_at;
+                    svc.since = rec.started_at;
+                    svc.detail = format!("pid {} · 上次启动后仍在运行", rec.pid);
+                    svc.status = port
+                        .filter(|p| proc::probe_port(*p))
+                        .map(|p| format!("端口 {p} 监听中"))
+                        .unwrap_or_default();
+                }
+                Adoption::Blocked => {
+                    let port = self.services[i].def.port.unwrap_or(0);
+                    let pids = proc::port_owner_pids(port);
+                    let svc = &mut self.services[i];
+                    svc.state = "blocked".into();
+                    svc.owner = "external".into();
+                    svc.blocked = Some((port, pids.clone()));
+                    svc.status = "端口在听，但进程不应答".into();
+                    svc.detail = if pids.is_empty() {
+                        format!("端口 {port} 有僵尸进程占着，没有应答")
+                    } else {
+                        format!("端口 {port} 被 pid {} 占着（不应答）", join_pids(&pids))
+                    };
+                    crate::applog::log(format!(
+                        "{} 上次的进程不应答（端口 {}），当作端口占用处理",
+                        svc.name, port
+                    ));
+                }
+                Adoption::Stale => stale.push(id),
             }
         }
         for id in stale {
@@ -519,14 +595,16 @@ impl Registry {
                 let ready_by_grace = total_ports.is_none()
                     && svc.def.ready_regex.is_none()
                     && now_ms().saturating_sub(svc.started_at) > 3_000;
-                if ready_by_regex || ready_by_port || ready_by_grace {
-                    let why = if ready_by_port {
-                        "端口就绪"
-                    } else if ready_by_regex {
-                        "日志命中 readyRegex"
-                    } else {
-                        "宽限期到"
-                    };
+                // 声明了 url 的服务，只有真的能应答 HTTP 才算起来。
+                // 反例：serve_docs.py 先 bind 端口、再跑几十秒文档编译，这期间端口在听但一个字节都不回，
+                // 只看端口会让面板显示「运行中」，一点链接却是空页面。
+                let ready_by_http = match svc.def.url.as_deref() {
+                    Some(url) => proc::http_ok(url, 600),
+                    None => false,
+                };
+                if let Some(why) =
+                    readiness(svc.def.url.as_deref(), ready_by_http, ready_by_regex, ready_by_port, ready_by_grace)
+                {
                     crate::applog::log(format!(
                         "{} 就绪（{why}{}）",
                         svc.name,
@@ -1276,6 +1354,32 @@ mod tests {
         let mut names = vec!["mtj".to_string(), "全局".to_string(), "are".to_string()];
         names.sort_by_key(|n| group_sort_key(n));
         assert_eq!(names, vec!["全局".to_string(), "are".to_string(), "mtj".to_string()]);
+    }
+
+    #[test]
+    fn services_with_url_wait_for_http_not_just_open_port() {
+        // 声明了 url：端口在听也不算起来，必须 HTTP 应答
+        assert_eq!(readiness(Some("http://127.0.0.1:8767/"), false, true, true, false), None);
+        assert_eq!(
+            readiness(Some("http://127.0.0.1:8767/"), true, false, true, false),
+            Some("HTTP 应答")
+        );
+        // 没声明 url：维持原来的三路判据
+        assert_eq!(readiness(None, false, false, true, false), Some("端口就绪"));
+        assert_eq!(readiness(None, false, true, false, false), Some("日志命中 readyRegex"));
+        assert_eq!(readiness(None, false, false, false, true), Some("宽限期到"));
+        assert_eq!(readiness(None, false, false, false, false), None);
+    }
+
+    #[test]
+    fn adoption_needs_http_answer_not_just_open_port() {
+        // 进程活着、端口在听、HTTP 也应答 → 认领成运行中
+        assert_eq!(adoption(true, true, true), Adoption::Running);
+        // 端口在听但不应答（僵尸进程）→ 标成被占用，让用户决定强启
+        assert_eq!(adoption(true, true, false), Adoption::Blocked);
+        // 进程没了，或端口没在听 → 记录作废
+        assert_eq!(adoption(false, true, true), Adoption::Stale);
+        assert_eq!(adoption(true, false, true), Adoption::Stale);
     }
 
     #[test]
