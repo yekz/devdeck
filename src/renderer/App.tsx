@@ -350,15 +350,34 @@ export function App() {
     };
   }, [selected, current?.batch, memberViews.map((m) => m.id).join('|')]);
 
-  // 日志跟随
+  // 打开面板先替你选中一个：优先运行中的，其次第一条命令服务（这样右侧立刻有内容）
+  const autoPicked = useRef(false);
+  useEffect(() => {
+    if (autoPicked.current || selected || !snapshot) return;
+    const all = snapshot.groups.flatMap((g) => g.services);
+    if (!all.length) return;
+    autoPicked.current = true;
+    const pick = all.find((svc) => svc.state === 'running') ?? all.find((svc) => svc.kind === 'command');
+    if (pick) setSelected(pick.id);
+  }, [snapshot, selected]);
+
+  // 日志跟随：选中就立刻拉一次，之后 1.2s 拉一次（认领来的进程只能这样拿到最新）
   useEffect(() => {
     api.follow(selected);
     setLogs([]);
     if (!selected) return;
     let alive = true;
-    api.logs(selected, 200).then((lines) => alive && setLogs(lines));
+    const pull = () => {
+      api.logs(selected, 400).then((lines) => {
+        if (!alive) return;
+        setLogs((prev) => (lines.length || !prev.length ? lines : prev));
+      });
+    };
+    pull();
+    const timer = window.setInterval(pull, 1200);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
   }, [selected]);
 
@@ -590,7 +609,7 @@ export function App() {
                       <em>
                         {groupRunning} / {realCount}
                       </em>
-                      <u className="fold">{isFolded ? '＋' : '－'}</u>
+                      <u className="fold" aria-hidden="true">{isFolded ? '▸' : '▾'}</u>
                     </button>
                     {isFolded ? null : group.services.map((svc) => {
                       const isBusy = !!busy[svc.id];
@@ -617,7 +636,10 @@ export function App() {
                               <span className="dot" />
                               {stateText(svc)}
                               {!svc.batch && svc.pids && svc.pids.length ? (
-                                <em>pid {svc.pids.join(' / ')}</em>
+                                <em title={svc.pids.length > 1 ? `进程树：${svc.pids.join(' / ')}` : undefined}>
+                                  {svc.pids[0]}
+                                  {svc.pids.length > 1 ? ` +${svc.pids.length - 1}` : ''}
+                                </em>
                               ) : null}
                             </span>
                             <div className="au">
@@ -764,8 +786,8 @@ export function App() {
             />
             <div className="apane" style={{ height: appH }}>
               <div className="apane-h">
-                <b>DEVDECK 日志</b>
-                <span>{appLog.length} 条</span>
+                <b>DevDeck 日志</b>
+                <span className="n">{appLog.length}</span>
                 <button
                   type="button"
                   className="mini"
@@ -805,10 +827,10 @@ export function App() {
                   {current
                     ? current.batch
                       ? `${current.name} · ${memberViews.length} 个成员（分栏）`
-                      : `${current.name} · 最后 ${logs.length} 行`
+                      : current.name
                     : '没选中服务'}
                 </span>
-                {current ? <em>{stateText(current)}</em> : null}
+                {current ? <em>{stateText(current)}</em> : <em>L 收起日志</em>}
               </div>
               <>
                 {!current ? (
@@ -912,9 +934,6 @@ export function App() {
             </button>
             <button type="button" onClick={() => setView('settings')}>
               设置
-            </button>
-            <button type="button" onClick={() => setAppH((prev) => (prev > 24 ? 0 : 170))}>
-              DevDeck 日志
             </button>
             <span className="esc">ESC 关闭</span>
           </div>

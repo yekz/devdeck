@@ -1374,7 +1374,7 @@ body,
 /* ── 卡片/三栏修正：列表可滚、日志面板可见、按钮不挤 ───────── */
 .split { grid-template-rows: minmax(0, 1fr); }
 .col-l { height: 100%; min-height: 0; overflow: hidden; }
-.split .list { flex: 1 1 0; min-height: 0; }
+.split .list { flex: 1 1 0; min-height: 0; border-right: 0; }
 .apane { flex: 0 0 auto; min-height: 0; overflow: hidden; }
 .apane-b { overflow-y: auto; }
 .row .ctl { flex: 0 0 auto; width: auto; border: 0; padding: 0; }
@@ -1398,3 +1398,36 @@ body,
 .row .cst em { overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
 .row .au { flex: 0 0 auto; }
 .row .ctl { flex: 0 0 auto; }
+
+
+/* ── 收敛：一条分割线、更安静的日志预览、更少的红 ─────────── */
+.vbar { border-left: 1px solid var(--hair); border-right: 0; background: var(--paper); }
+.vbar:hover { background: var(--hot); }
+.grp { border-top: 1px solid var(--hair); }
+.grp:first-child { border-top: 0; }
+.row .chip i { color: var(--mut); }
+.row .chip:hover i { color: var(--paper); }
+.row .tail {
+  border-top: 0; padding: 3px 10px 8px 12px;
+  font: 500 11px/1.5 var(--mono); color: var(--mut);
+  max-height: 52px; opacity: .92;
+}
+.row .tail span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .cst { font-weight: 600; }
+.apane-h { height: 24px; border-bottom: 1px solid var(--hair); letter-spacing: .08em; }
+.apane-h b { letter-spacing: .1em; }
+.apane-h .n { margin-left: 6px; }
+.apane-h .mini { margin-left: auto; min-height: 18px; padding: 0 6px; font-size: 10.5px; }
+.side-h { border-bottom: 1px solid var(--hair); }
+
+
+/* ── 折叠标记只在悬停时露出来，平时不占视觉 ─────────────── */
+.sec .fold { opacity: 0; transition: opacity .12s; font-size: 10px; }
+.sec:hover .fold, .sec:focus-visible .fold { opacity: .55; }
+.grp.folded .sec .fold { opacity: .55; }
+
+
+/* ── 页脚：按钮不再被拉满整行 ───────────────────────────── */
+.foot { display: flex; align-items: center; gap: 16px; padding: 0 14px; }
+.foot button { flex: 0 0 auto; padding: 0 2px; }
+.foot .esc { margin-left: auto; }
