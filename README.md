@@ -10,7 +10,13 @@ Windows 右下角托盘常驻的开发服务面板：一个图标，点开就能
 
 ## 安装 / 运行
 
-**装好的机器**：跑 NSIS 安装包，装到 `%LOCALAPPDATA%\Programs\DevDeck\`，之后常驻托盘。设置里可以勾「开机自启」。
+**正式版（1.0.0）**：`DevDeck_1.0.0_x64-setup.exe`，双击安装（中文向导，装到 `%LOCALAPPDATA%\DevDeck\`，不需要管理员），装完自动出现在托盘，也可以从开始菜单「DevDeck」启动。卸载走 `uninstall.exe` 或「应用和功能」。
+
+装完的目录：
+- 主程序 `%LOCALAPPDATA%\DevDeck\devdeck.exe`
+- MCP server `%LOCALAPPDATA%\DevDeck\resources\mcp\server.cjs`
+
+设置里可以勾「开机自启」；窗口大小、位置、折叠状态、快捷键都记在 `%APPDATA%\DevDeck\`。
 
 **从源码跑**：需要 Rust stable-msvc、VS 2022 BuildTools 的 C++ 工具链、WebView2（Win11 自带）、Node 20+。
 
