@@ -9,7 +9,93 @@
     <title>DevDeck</title>
   </head>
   <body>
+    <!-- 首帧骨架：WebView2 一加载就有东西，不用干等 React + IPC -->
+    <div id="boot">
+      <div class="b-mast"><i></i><b>DEVDECK</b><span class="b-clock" id="boot-clock"></span></div>
+      <div class="b-count">
+        <span class="b-big"></span>
+        <span class="b-lbl">SERVICES<br /><em>正在读取…</em></span>
+      </div>
+      <div class="b-find"></div>
+      <div class="b-rows">
+        <div class="b-grp"><span></span></div>
+        <div class="b-slab">
+          <div class="b-hd"><span class="b-w1"></span><span class="b-w2"></span><span class="b-dot"></span></div>
+          <div class="b-pt"><span class="b-w3"></span><span class="b-w4"></span></div>
+          <div class="b-pt"><span class="b-w3"></span><span class="b-w4"></span></div>
+        </div>
+        <div class="b-slab">
+          <div class="b-hd"><span class="b-w1"></span><span class="b-w2"></span><span class="b-dot"></span></div>
+          <div class="b-pt"><span class="b-w3"></span><span class="b-w4"></span></div>
+        </div>
+        <div class="b-grp"><span></span></div>
+        <div class="b-slab">
+          <div class="b-hd"><span class="b-w1"></span><span class="b-w2"></span><span class="b-dot"></span></div>
+          <div class="b-pt"><span class="b-w3"></span><span class="b-w4"></span></div>
+        </div>
+      </div>
+      <div class="b-foot"></div>
+    </div>
+    <style>
+      html, body { margin: 0; height: 100%; background: #fff; }
+      #boot {
+        --bk-ink: #111110; --bk-mut: #6e6e68; --bk-hair: #d6d5d0; --bk-hot: #f1f1ee;
+        position: fixed; inset: 0; padding: 0 0 40px; background: #fff; color: var(--bk-ink);
+        font-family: "Inter", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+        transition: opacity 160ms linear; overflow: hidden;
+      }
+      #boot.gone { opacity: 0; pointer-events: none; }
+      @media (prefers-color-scheme: dark) {
+        html, body { background: #121210; }
+        #boot { --bk-ink: #efeee8; --bk-mut: #9d9d94; --bk-hair: #2e2e28; --bk-hot: #1c1c18; background: #121210; }
+      }
+      #boot .b-mast {
+        display: flex; align-items: center; gap: 9px; padding: 9px 14px 8px;
+        border-bottom: 1px solid var(--bk-hair);
+      }
+      #boot .b-mast i { width: 9px; height: 9px; background: #c4211a; display: block; }
+      #boot .b-mast b { font-size: 13px; letter-spacing: 0.22em; }
+      #boot .b-clock { margin-left: auto; font: 600 11px "JetBrains Mono", Consolas, monospace; color: var(--bk-mut); }
+      #boot .b-count { display: flex; align-items: center; gap: 12px; padding: 10px 14px 6px; }
+      #boot .b-big { width: 30px; height: 40px; border-radius: 2px; background: var(--bk-hot); }
+      #boot .b-lbl { font: 700 9.5px "JetBrains Mono", Consolas, monospace; letter-spacing: 0.16em; color: var(--bk-mut); line-height: 1.5; }
+      #boot .b-lbl em { font-style: normal; color: #c4211a; letter-spacing: 0.08em; }
+      #boot .b-find { height: 26px; margin: 4px 14px 8px; border-bottom: 1px solid var(--bk-hair); }
+      #boot .b-rows { padding: 0 12px; }
+      #boot .b-grp { height: 28px; display: flex; align-items: center; border-top: 1px solid var(--bk-hair); }
+      #boot .b-grp span { width: 74px; height: 9px; border-radius: 2px; background: var(--bk-hot); }
+      #boot .b-slab { border: 1px solid var(--bk-hair); border-radius: 2px; margin-bottom: 7px; overflow: hidden; }
+      #boot .b-hd { display: flex; align-items: center; gap: 10px; padding: 9px 10px; background: var(--bk-hot); }
+      #boot .b-w1 { width: 62px; height: 10px; border-radius: 2px; background: var(--bk-hair); }
+      #boot .b-w2 { flex: 1; height: 10px; border-radius: 2px; background: var(--bk-hair); opacity: .55; }
+      #boot .b-dot { width: 8px; height: 8px; border-radius: 50%; background: #b7b6ae; }
+      #boot .b-pt { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px dashed var(--bk-hair); }
+      #boot .b-w3 { width: 96px; height: 9px; border-radius: 2px; background: var(--bk-hot); }
+      #boot .b-w4 { margin-left: auto; width: 44px; height: 9px; border-radius: 2px; background: var(--bk-hot); }
+      #boot .b-foot { position: fixed; left: 0; right: 0; bottom: 0; height: 34px; border-top: 2px solid var(--bk-ink); }
+      /* 一道很淡的光扫过去，表示「在读」而不是「卡住」 */
+      #boot .b-slab { position: relative; }
+      #boot .b-slab::after {
+        content: ""; position: absolute; inset: 0; pointer-events: none;
+        background: linear-gradient(100deg, transparent 20%, rgba(127,127,127,.14) 50%, transparent 80%);
+        background-size: 220% 100%; animation: b-sweep 1.15s linear infinite;
+      }
+      @keyframes b-sweep { from { background-position: 140% 0; } to { background-position: -60% 0; } }
+      @media (prefers-reduced-motion: reduce) { #boot .b-slab::after { animation: none; } }
+    </style>
     <div id="root"></div>
+    <script>
+      (function () {
+        var c = document.getElementById('boot-clock');
+        function tick() {
+          if (!c) return;
+          var d = new Date();
+          c.textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        }
+        tick();
+        setInterval(tick, 10000);
+      })();
+    </script>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

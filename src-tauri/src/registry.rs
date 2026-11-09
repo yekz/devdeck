@@ -249,6 +249,8 @@ struct Svc {
     pid: Option<u32>,
     intent_stop: bool,
     ready_seen: Arc<AtomicBool>,
+    /// 这条状态来自上一次的缓存，还没被真实探活核对过
+    from_cache: bool,
     started_at: u64,
     pending_restart: bool,
     /// 端口被占时的 (端口, 占用者 pid)，界面据此问「要不要杀掉」
@@ -304,6 +306,8 @@ pub struct Registry {
     last_tick: u64,
     auto_start_done: bool,
     config_errors: Vec<ConfigError>,
+    /// 最近一次扫描结果，落盘缓存要用
+    last_discovery: Option<DiscoveryResult>,
 }
 
 impl Registry {
@@ -329,6 +333,7 @@ impl Registry {
             last_tick: 0,
             auto_start_done: false,
             config_errors: Vec::new(),
+            last_discovery: None,
         }
     }
 
@@ -348,8 +353,60 @@ impl Registry {
         self.auto_start_done
     }
 
+    /// 用上次落盘的「项目清单 + 每个服务的最后状态」先把画面铺出来。
+    /// 真正状态由首拍之后的 tick 逐个核对，核对到就清掉 from_cache。
+    pub fn apply_cache(
+        &mut self,
+        discovery: &DiscoveryResult,
+        states: &HashMap<String, crate::cache::CachedState>,
+    ) {
+        self.apply_discovery(discovery);
+        let mut hit = 0usize;
+        for svc in self.services.iter_mut() {
+            let Some(c) = states.get(&svc.id) else { continue };
+            if c.state.is_empty() {
+                continue;
+            }
+            svc.state = c.state.clone();
+            svc.status = c.status.clone();
+            svc.detail = c.detail.clone();
+            if c.port.is_some() {
+                svc.port = c.port;
+            }
+            svc.from_cache = true;
+            hit += 1;
+        }
+        crate::applog::log(&format!(
+            "缓存首帧：{} 个服务、{} 条上次状态（后台核对中）",
+            self.services.len(),
+            hit
+        ));
+    }
+
+    /// 把当前的项目清单与状态打包，供下次启动直接贴图。
+    pub fn cache_file(&self) -> crate::cache::CacheFile {
+        let mut states = HashMap::new();
+        for svc in &self.services {
+            states.insert(
+                svc.id.clone(),
+                crate::cache::CachedState {
+                    state: svc.state.clone(),
+                    detail: svc.detail.clone(),
+                    status: svc.status.clone(),
+                    port: svc.port,
+                },
+            );
+        }
+        crate::cache::CacheFile {
+            saved_at: now_ms(),
+            discovery: self.last_discovery.clone().unwrap_or_default(),
+            states,
+        }
+    }
+
     pub fn apply_discovery(&mut self, result: &DiscoveryResult) {
         self.config_errors = result.errors.clone();
+        self.last_discovery = Some(result.clone());
         let mut old: HashMap<String, Svc> = self.services.drain(..).map(|s| (s.id.clone(), s)).collect();
         self.index.clear();
         for project in &result.projects {
@@ -413,6 +470,7 @@ impl Registry {
             pid: None,
             intent_stop: false,
             ready_seen: Arc::new(AtomicBool::new(false)),
+            from_cache: false,
             started_at: 0,
             pending_restart: false,
             blocked: None,
@@ -842,11 +900,23 @@ impl Registry {
             let ports = all_ports(&svc.def);
             let managed = svc.def.port_check.as_deref() != Some("self");
             budget -= 1;
-            let ok = match url.as_deref() {
-                Some(u) => proc::http_ok(u, 400),
+            let mut ok = match url.as_deref() {
+                Some(u) => proc::http_ok(u, 700),
                 None if managed && !ports.is_empty() => ports_ready(&ports),
                 _ => true,
             };
+            if !ok {
+                // 本地服务偶尔会在半秒里不应答（热重载、GC），一次误判不算数：
+                // 等一拍再试；还不行就看声明的端口里有没有别的在应答。
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                ok = match url.as_deref() {
+                    Some(u) => proc::http_ok(u, 700),
+                    _ => false,
+                };
+                if !ok {
+                    ok = ports.iter().any(|p| proc::probe_port(*p));
+                }
+            }
             self.services[i].last_health_ms = now;
             let fails = self.services[i].health_fails;
             let (next_fails, dead) = health_verdict(fails, ok);
@@ -1536,6 +1606,8 @@ impl Registry {
             (svc.state.clone(), svc.detail.clone(), svc.can_start(), svc.can_stop())
         };
         let tail = self.tail_of(svc, batch, &members);
+        // 还在用上次缓存的状态（后台正在核对），界面上标成「旧数据」
+        let stale = svc.from_cache;
         // 一个脚本可能起多个服务：端口全列出来，跑着的时候再带上进程树里的 pid
         let mut ports = all_ports(&svc.def);
         if batch {
@@ -1592,6 +1664,7 @@ impl Registry {
         };
         ServiceView {
             tail,
+            stale,
             ports,
             pids,
             entries,
@@ -1675,6 +1748,7 @@ impl Registry {
                     .map(|c| {
                         let state = podman::map_state(&c.state).to_string();
                         ServiceView {
+                            stale: false,
                             id: format!("podman:{}", c.name),
                             kind: "podman".into(),
                             name: c.name.clone(),

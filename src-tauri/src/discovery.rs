@@ -19,7 +19,7 @@ pub const IGNORED_DIRS: &[&str] = &[
     "vendor",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveredProject {
     pub dir: PathBuf,
     pub file: PathBuf,
@@ -28,7 +28,7 @@ pub struct DiscoveredProject {
     pub mtime_ms: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryResult {
     pub projects: Vec<DiscoveredProject>,
     pub errors: Vec<ConfigError>,

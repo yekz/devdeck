@@ -1,5 +1,6 @@
 //! DevDeck：Windows 托盘里的开发服务面板（Tauri 2 版）。
 mod applog;
+mod cache;
 mod hotkey;
 mod config;
 mod control;
@@ -142,6 +143,7 @@ async fn refresh(app: AppHandle, state: State<'_, AppState>) -> Result<Snapshot,
         let found = discovery::scan_for_projects(&roots, depth);
         if let Ok(mut r) = reg.lock() {
             r.apply_discovery(&found);
+            cache::save(&r.cache_file());
             return r.snapshot();
         }
         Snapshot::default()
@@ -526,6 +528,12 @@ fn spawn_ticker(app: AppHandle, gate: std::sync::Arc<std::sync::atomic::AtomicBo
                 timeline("podman 已有结果");
             }
         }
+        // 每 5 秒把「项目清单 + 状态」存一份，下次启动先贴图再核对
+        if beat % 5 == 0 {
+            if let Ok(r) = reg.lock() {
+                cache::save(&r.cache_file());
+            }
+        }
         if visible {
             let _ = app.emit("devdeck:snapshot", snap.clone());
         }
@@ -670,6 +678,19 @@ pub fn run() {
                 };
                 let roots: Vec<std::path::PathBuf> =
                     roots.into_iter().map(std::path::PathBuf::from).collect();
+                // 先贴上次的快照，首帧就有内容；随后这次扫描的结果覆盖它
+                if let Some(c) = cache::load() {
+                    if !c.discovery.projects.is_empty() {
+                        if let Ok(mut r) = reg.lock() {
+                            r.apply_cache(&c.discovery, &c.states);
+                        }
+                        mark(&format!(
+                            "缓存首帧 {} 个项目（{} 条状态）",
+                            c.discovery.projects.len(),
+                            c.states.len()
+                        ));
+                    }
+                }
                 let found = discovery::scan_for_projects(&roots, depth);
                 if let Ok(mut r) = reg.lock() {
                     r.apply_discovery(&found);

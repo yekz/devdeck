@@ -65,6 +65,9 @@ pub struct ServiceView {
     /// 最近几行输出（列表最后一列用），最多 3 行
     #[serde(default)]
     pub tail: Vec<String>,
+    /// true = 这条来自上次缓存，界面先按旧状态显示，后台正在核对
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -85,7 +88,7 @@ pub struct PodmanStatus {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigError {
     pub path: String,

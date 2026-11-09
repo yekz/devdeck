@@ -127,7 +127,8 @@ function hms(ms: number): string {
 }
 
 function stateText(svc: Snapshot['groups'][number]['services'][number]) {
-  return svc.status && svc.status !== svc.state ? svc.status : STATE_LABEL[svc.state] ?? svc.state;
+  // 头部只放状态词：端口在下面每一行里已经有了，别再重复一遍。
+  return STATE_LABEL[svc.state] ?? svc.state;
 }
 
 function fmtMem(bytes?: number): string {
@@ -218,7 +219,23 @@ export function App() {
   const [mcpCopied, setMcpCopied] = useState(false);
   const [query, setQuery] = useState('');
   const [onlyRunning, setOnlyRunning] = useState(false);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('devdeck.collapsed');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('devdeck.collapsed', JSON.stringify(collapsed));
+    } catch {
+      /* 隐私模式之类的存不了就算了 */
+    }
+  }, [collapsed]);
+
   // 左右分栏宽度、左下 DevDeck 日志高度 —— 都记得住
   const [listW, setListW] = useState(() => {
     const saved = Number(window.localStorage.getItem('devdeck.listW'));
@@ -265,6 +282,9 @@ export function App() {
   const pickedOnce = useRef(false);
   const selectedRef = useRef<string | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const appLogBoxRef = useRef<HTMLDivElement | null>(null);
+  // 用户往上翻看历史时不要硬拽回底部：只有贴着底（或本来就空）才跟最新
+  const appLogStick = useRef(true);
 
   selectedRef.current = selected;
 
@@ -276,7 +296,21 @@ export function App() {
   // 快照 / 主题 / 主进程视图指令
   useEffect(() => {
     let alive = true;
-    api.snapshot().then((next) => alive && setSnapshot(next));
+    // 首帧可能比扫描先到（webview 先加载、setup 还在扫目录）：
+    // 拿到空快照就每 120ms 再问一次，直到真有服务或 2.5s 超时。
+    let tries = 0;
+    let retry = 0;
+    const pull = () => {
+      api.snapshot().then((next) => {
+        if (!alive) return;
+        setSnapshot(next);
+        if (!next.groups.length && tries < 20) {
+          tries += 1;
+          retry = window.setTimeout(pull, 120);
+        }
+      });
+    };
+    pull();
     const offSnapshot = api.onSnapshot((next) => setSnapshot(next));
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const applyTheme = () => setSystemDark(mq.matches);
@@ -289,6 +323,7 @@ export function App() {
     const timer = window.setInterval(() => setNow(new Date()), 15_000);
     return () => {
       alive = false;
+      window.clearTimeout(retry);
       offSnapshot();
       mq.removeEventListener('change', applyTheme);
       offView();
@@ -446,6 +481,45 @@ export function App() {
     const pick = all.find((svc) => svc.state === 'running') ?? all.find((svc) => svc.kind === 'command');
     if (pick) setSelected(pick.id);
   }, [snapshot, selected]);
+
+  // 记一笔「第一条服务画出来」的时刻，方便量启动（window.__dd 里能读）
+  useEffect(() => {
+    if (!snapshot?.groups?.length) return;
+    const w = window as unknown as { __dd?: Record<string, number> };
+    w.__dd = w.__dd || {};
+    if (!w.__dd.firstRows) w.__dd.firstRows = Math.round(performance.now());
+  }, [snapshot]);
+
+  // 首帧骨架退场：数据一到就淡出并摘掉，别遮住真内容
+  useEffect(() => {
+    if (!snapshot) return;
+    const boot = document.getElementById('boot');
+    if (!boot) return;
+    // 骨架要等到「真有一条服务」再撤：早撤会出现一闪的空列表
+    if (!snapshot.groups.length) return;
+    boot.classList.add('gone');
+    const timer = window.setTimeout(() => boot.remove(), 200);
+    return () => window.clearTimeout(timer);
+  }, [snapshot]);
+
+  // 兜底：万一扫描出 0 个项目（配置为空/全被删），2.5s 后也得让骨架退场
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const boot = document.getElementById('boot');
+      if (!boot) return;
+      boot.classList.add('gone');
+      window.setTimeout(() => boot.remove(), 200);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // DevDeck 日志跟着最新走（用户手动上翻时暂停跟随，滚回底部自动恢复）
+  useEffect(() => {
+    const box = appLogBoxRef.current;
+    if (!box) return;
+    if (!appLogStick.current) return;
+    box.scrollTop = box.scrollHeight;
+  }, [appLog]);
 
   // 日志跟随：选中就立刻拉一次，之后 1.2s 拉一次（认领来的进程只能这样拿到最新）
   useEffect(() => {
@@ -622,16 +696,6 @@ export function App() {
 
       {view === 'panel' ? (
         <>
-          <div className={`count ${onlyRunning ? 'on' : ''}`}>
-            <button type="button" className="big" onClick={() => setOnlyRunning((v) => !v)} title="只看正在运行的服务">
-              {running}
-            </button>
-            <div className="ct">
-              <span>SERVICES RUNNING</span>
-              <span>OF {total} REGISTERED</span>
-            </div>
-          </div>
-
           {snapshot && flat.length === 0 ? (
             <div className="empty">
               <b>还没有注册任何服务</b>
@@ -660,11 +724,17 @@ export function App() {
             ) : (
               <span className="hint">/</span>
             )}
-            {onlyRunning ? (
-              <button type="button" className="chip" onClick={() => setOnlyRunning(false)}>
-                只看运行中 ✕
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className={`chip${onlyRunning ? ' on' : ''}`}
+              onClick={() => setOnlyRunning((v) => !v)}
+              title="只看正在运行的服务"
+            >
+              只看运行中{onlyRunning ? ' ✕' : ''}
+            </button>
+            <span className="cnt" title="运行中 / 已登记">
+              {running}/{total}
+            </span>
           </div>
 
           <div className="split" style={{ gridTemplateColumns: `${listW}px 6px minmax(0, 1fr)` }}>
@@ -726,7 +796,8 @@ export function App() {
                             ) : null}
                             <span className={`cst ${stateClass(svc)}`} title={stateText(svc)}>
                               <span className="dot" />
-                              {stateText(svc)}
+                              {/* 运行中不用再写字：绿头 + 绿点已经说清楚了 */}
+                              {svc.state === 'running' ? null : stateText(svc)}
                               {!svc.batch && svc.pids && svc.pids.length ? (
                                 <em className="pid" title={`进程树：${svc.pids.join(' / ')}`}>
                                   pid {svc.pids[0]}
@@ -832,7 +903,7 @@ export function App() {
                                 <div className={`proc ${entry.live ? '' : 'off'}`} key={`${svc.id}:${entry.port}`}>
                                   <i className="tick" />
                                   <span className="nm2">
-                                    <b>{entry.label || `:${entry.port}`}</b>
+                                    <b>{entry.label || '端口'}</b>
                                     {entry.hint ? <small>{entry.hint}</small> : null}
                                   </span>
                                   <span className="port">:{entry.port}</span>
@@ -888,7 +959,14 @@ export function App() {
                 <b>DevDeck 日志</b>
                 <span className="n">{appLog.length}</span>
               </div>
-              <div className="apane-b">
+              <div
+                className="apane-b"
+                ref={appLogBoxRef}
+                onScroll={(event) => {
+                  const box = event.currentTarget;
+                  appLogStick.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+                }}
+              >
                 {appLog.length ? (
                   appLog.map((line) => (
                     <div className="al" key={`${line.at}-${line.text}`}>

@@ -6,7 +6,8 @@
 }
 
 :root {
-  --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Source Han Sans SC", "Segoe UI", system-ui, sans-serif;
+  --sans: "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Source Han Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
 }
 
@@ -18,10 +19,21 @@ body,
   background: transparent;
   overflow: hidden;
   font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: 0.005em;
   color: #111110;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
+
+/* 所有元素默认继承根字体——低优先级的通配规则，后面任何 .mono/.ccmd 之类的
+   具体规则都能覆盖它，不会把等宽字体抢掉。 */
+*,
+*::before,
+*::after {
+  font-family: inherit;
+}
+
 
 /* 原生控件不继承字体：显式拿继承值，保证全站一套字 */
 button,
@@ -1807,4 +1819,88 @@ textarea {
 .row .act.busy {
   color: var(--mut);
   letter-spacing: 0.06em;
+}
+
+/* 悬停态统一走变量，别再拿 currentColor + invert(1) 折腾：
+   在绿头（.live）和暗色主题下，invert 会把按钮反过来变成一块黑，
+   文字也跟着没了。 */
+.rows .row .act {
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  background: none;
+}
+.rows .row .act:hover,
+.rows .row .act:focus-visible {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+  filter: none;
+  outline: none;
+}
+.rows .row .act.stop:hover,
+.rows .row .act.stop:focus-visible {
+  background: var(--red);
+  color: #fff;
+  border-color: var(--red);
+}
+.rows .row .act:active {
+  transform: none;
+  opacity: 0.85;
+}
+/* 运行中的绿头：按钮本来在绿底上，悬停要往白里走 */
+.rows .row.live .chd .act {
+  border-color: rgba(255, 255, 255, 0.45);
+  color: rgba(255, 255, 255, 0.94);
+}
+.rows .row.live .chd .act:hover,
+.rows .row.live .chd .act:focus-visible {
+  background: #fff;
+  color: #145634;
+  border-color: #fff;
+}
+.rows .row.live .chd .act.stop:hover,
+.rows .row.live .chd .act.stop:focus-visible {
+  background: #fff;
+  color: #a5180f;
+  border-color: #fff;
+}
+.rows .row .auto:hover {
+  opacity: 1;
+  border-color: currentColor;
+}
+.row .act.busy {
+  animation: dd-pulse 1.2s ease-in-out infinite;
+}
+
+
+/* 搜索行：常驻的「只看运行中」开关与 运行中/总量 计数 */
+.find .chip {
+  font: 600 10.5px var(--sans);
+  letter-spacing: 0.02em;
+  color: var(--mut);
+  border: 1px solid var(--hair);
+  border-radius: 2px;
+  padding: 3px 7px;
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.find .chip:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.find .chip.on {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.find .cnt {
+  font: 600 11px var(--mono);
+  color: var(--mut);
+  margin-left: 8px;
+  padding-left: 9px;
+  border-left: 1px solid var(--hair);
+  white-space: nowrap;
 }
