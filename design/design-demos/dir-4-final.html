@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>DevDeck · 定稿 · 栅格实用主义（明 / 暗 · 右侧日志）</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{--sans:"Inter","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+        --mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace}
+  body{background:#EFEFEC;font-family:var(--sans);color:#111110;min-height:100vh}
+  .board{width:1440px;margin:0 auto;padding:40px 0 0}
+  .head{padding:0 74px 24px}
+  .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:#5A5A55;text-transform:uppercase}
+  .h-title{font-size:23px;font-weight:600;letter-spacing:-.01em;margin-top:9px}
+  .h-note{font-size:12.5px;line-height:1.65;color:#4A4A46;margin-top:8px;max-width:700px}
+  .h-note b{color:#111110;font-weight:600}
+  .rowline{display:flex;gap:48px;justify-content:center;align-items:flex-start;margin-top:22px}
+  .slot{display:flex;flex-direction:column;gap:10px;align-items:center}
+  .slot .tag{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:#5A5A55;text-transform:uppercase}
+
+  /* ===== 主题变量：同一份组件，两套值 ===== */
+  .panel{--paper:#FFFFFF;--ink:#111110;--hair:#D6D5D0;--mut:#6E6E68;--red:#C4211A;--hot:#F5F5F2;--sidetitle:#F3F3F0;--sidelog:#FFFFFF}
+  .panel.dark{--paper:#121210;--ink:#EFEEE8;--hair:#2E2E28;--mut:#9D9D94;--red:#E8402F;--hot:#1C1C18;--sidetitle:#0B0B09;--sidelog:#0E0E0C}
+  .panel{width:400px;flex:none;background:var(--paper);color:var(--ink);border:1px solid var(--hair);display:flex;flex-direction:column;
+    box-shadow:0 18px 40px rgba(0,0,0,.10)}
+  .panel.dark{border-color:#2E2E28;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+  .panel.wide{width:724px}
+  .panel{height:620px}
+
+  .mast{display:flex;align-items:center;gap:8px;padding:12px 16px 10px}
+  .mast .mk{width:9px;height:9px;background:var(--red)}
+  .mast .wm{font-size:12px;font-weight:700;letter-spacing:.22em}
+  .mast .clk{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--mut);letter-spacing:.06em}
+  .count{display:flex;align-items:flex-start;gap:11px;padding:0 16px 8px}
+  .count b{font-size:56px;line-height:1;font-weight:700;letter-spacing:-.05em;color:var(--red);margin-bottom:-6px}
+  .count .ct{padding-top:6px;display:flex;flex-direction:column;gap:3px}
+  .count .ct span{font-size:11px;letter-spacing:.2em;font-weight:700;color:var(--ink)}
+  .count .ct span+span{color:var(--mut);font-weight:500;letter-spacing:.16em}
+
+  .split{flex:1;display:flex;min-height:0}
+  .list{width:400px;flex:none;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .panel.wide .list{border-right:2px solid var(--ink)}
+  .grp{border-top:1px solid var(--ink);display:flex;flex-direction:column}
+  .grp:first-child{border-top:2px solid var(--ink)}
+  .sec{display:flex;align-items:baseline;gap:7px;padding:9px 16px 4px}
+  .sec i{font-family:var(--mono);font-style:normal;font-size:11px;color:var(--red);letter-spacing:.04em}
+  .sec span{font-size:11px;font-weight:700;letter-spacing:.2em}
+  .sec em{margin-left:auto;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--mut)}
+  .row{display:grid;grid-template-columns:1fr 56px 68px;align-items:stretch;border-top:1px solid var(--hair)}
+  .row>div{display:flex;flex-direction:column;justify-content:center;padding:6px 0}
+  .row .nm{padding-left:16px;font-size:13px;font-weight:600;letter-spacing:-.005em}
+  .row .nm small{display:block;font-size:11px;font-weight:400;color:var(--mut);letter-spacing:.02em;margin-top:2px}
+  .row .pt{text-align:right;padding-right:9px;font-family:var(--mono);font-size:11.5px;border-left:1px solid var(--hair)}
+  .row .st{text-align:right;padding-right:16px;font-size:11px;font-weight:700;letter-spacing:.12em;border-left:1px solid var(--hair)}
+  .row .st.g{color:#0B6B33}
+  .panel.dark .row .st.g{color:#4FBF7A}
+  .row .st.d{color:var(--mut)}
+  .row.hot{background:var(--hot)}
+
+  .side{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--sidelog)}
+  .side-h{display:flex;align-items:baseline;gap:9px;padding:8px 14px;background:var(--sidetitle);border-bottom:1px solid var(--ink)}
+  .panel.dark .side-h{background:#0B0B09}
+  .side-h b{font-size:10.5px;letter-spacing:.2em;font-weight:700}
+  .side-h span{font-size:10.5px;color:var(--mut);letter-spacing:.04em}
+  .side-h em{margin-left:auto;font-style:normal;font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+  .side-b{flex:1;min-height:0;overflow:hidden;padding:10px 14px;font-family:var(--mono);font-size:10.5px;line-height:1.85;color:var(--ink)}
+  .side-b .t{color:var(--mut);margin-right:8px}
+  .side-b .g{color:#0B6B33}
+  .panel.dark .side-b .g{color:#4FBF7A}
+  .side-b .b{color:#1F3FA8}
+  .panel.dark .side-b .b{color:#7C9BFF}
+  .side-f{margin-top:auto;padding:8px 14px;border-top:1px solid var(--hair);font-family:var(--mono);font-size:10.5px;color:var(--mut);letter-spacing:.06em}
+
+  .foot{border-top:2px solid var(--ink);display:grid;grid-template-columns:1fr 1fr 1fr auto;align-items:stretch;margin-top:auto}
+  .panel.wide .foot{display:flex}
+  .panel.wide .foot>span{width:133px;padding-left:0;justify-content:center}
+  .panel.wide .foot>span:first-child{padding-left:0}
+  .panel.wide .foot .esc{margin-left:auto;padding-right:16px}
+  .foot>span{display:flex;align-items:center;padding:9px 0 9px 16px;font-size:10.5px;font-weight:700;letter-spacing:.14em}
+  .foot>span+span{border-left:1px solid var(--hair)}
+  .foot .esc{font-family:var(--mono);font-size:10.5px;font-weight:400;color:var(--mut);letter-spacing:.06em;padding-right:16px}
+
+  .tray{margin:46px auto 0;width:1392px;height:44px;display:flex;align-items:center;gap:14px;padding:0 16px;
+    background:#FBFBFA;border:1px solid #D3D2CD}
+  .tray.dark{background:#171715;border-color:#2E2E28}
+  .tray .ln{width:26px;height:3px;background:#C3C2BD}
+  .tray.dark .ln{background:#3A3A33}
+  .tray .r{margin-left:auto;display:flex;align-items:center;gap:13px;font-family:var(--mono);font-size:10.5px;color:#5E5E59}
+  .tray.dark .r{color:#9D9D94}
+  .tray .t{color:#111110;font-size:11px;letter-spacing:.04em}
+  .tray.dark .t{color:#EFEEE8}
+  .tray .active{width:26px;height:20px;display:grid;place-items:center;border:1px solid #C4211A}
+  .tray .active .g{width:9px;height:9px;background:#C4211A}
+  .cap{margin:12px auto 30px;width:1392px;display:flex;justify-content:space-between;padding:0 2px;
+    font-family:var(--mono);font-size:10.5px;color:#5A5A55}
+</style></head>
+<body>
+<div class="board">
+  <div class="head">
+    <div class="eyebrow">Direction 04 — 栅格实用主义 · 定稿</div>
+    <div class="h-title">DevDeck · 同一份栅格，明暗两套值</div>
+    <div class="h-note">三栏卡死（名称 / 端口 / 状态），栏间一条通高细线。日志不再往下挂，而是<b>在右侧展开</b>——面板 400 → 724，中间 2px 实线把「账目」和「输出」分开，左边的列表一行都不动。主题跟随 Windows（<b>prefers-color-scheme</b>），两套只是变量值不同。</div>
+  </div>
+
+  <div class="rowline">
+    <div class="slot">
+      <article class="panel light">
+        <div class="mast"><span class="mk"></span><span class="wm">DEVDECK</span><span class="clk">10:41</span></div>
+        <div class="count"><b>4</b><div class="ct"><span>SERVICES RUNNING</span><span>OF 8 REGISTERED</span></div></div>
+        <div class="split">
+          <div class="list"><div class="grp"><div class="sec"><i>01</i><span>YEHOMEDESIGN</span><em>2 / 3</em></div>
+        <div class="row"><div class="nm">dev<small>vite · 前端</small></div><div class="pt">5173</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">server<small>node · API</small></div><div class="pt">3001</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">worker<small>上次退出码 0</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>02</i><span>LOTTERY-H5</span><em>1 / 2</em></div>
+        <div class="row"><div class="nm">dev<small>vite · 移动端</small></div><div class="pt">5174</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">seed<small>npm script · 写库</small></div><div class="pt">—</div><div class="st d">未運行</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>03</i><span>REA-AGENTS</span><em>0 / 2</em></div>
+        <div class="row"><div class="nm">start<small>候选证</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        <div class="row"><div class="nm">check<small>npm script</small></div><div class="pt">—</div><div class="st d">腳本</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>04</i><span>PODMAN · WSL</span><em>1 / 1</em></div>
+        <div class="row"><div class="nm">mysql80<small>mysql:8.0</small></div><div class="pt">3306</div><div class="st g">UP 17H</div></div>
+        </div></div>
+        </div>
+        <div class="foot"><span>新增專案</span><span>刷新</span><span>設定</span><span class="esc">ESC 關閉</span></div>
+      </article>
+      <div class="tag">明 · 默認 400 × 620</div>
+    </div>
+    <div class="slot">
+      <article class="panel light wide">
+        <div class="mast"><span class="mk"></span><span class="wm">DEVDECK</span><span class="clk">10:41</span></div>
+        <div class="count"><b>4</b><div class="ct"><span>SERVICES RUNNING</span><span>OF 8 REGISTERED</span></div></div>
+        <div class="split">
+          <div class="list"><div class="grp"><div class="sec"><i>01</i><span>YEHOMEDESIGN</span><em>2 / 3</em></div>
+        <div class="row hot"><div class="nm">dev<small>vite · 前端</small></div><div class="pt">5173</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">server<small>node · API</small></div><div class="pt">3001</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">worker<small>上次退出码 0</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>02</i><span>LOTTERY-H5</span><em>1 / 2</em></div>
+        <div class="row"><div class="nm">dev<small>vite · 移动端</small></div><div class="pt">5174</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">seed<small>npm script · 写库</small></div><div class="pt">—</div><div class="st d">未運行</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>03</i><span>REA-AGENTS</span><em>0 / 2</em></div>
+        <div class="row"><div class="nm">start<small>候选证</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        <div class="row"><div class="nm">check<small>npm script</small></div><div class="pt">—</div><div class="st d">腳本</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>04</i><span>PODMAN · WSL</span><em>1 / 1</em></div>
+        <div class="row"><div class="nm">mysql80<small>mysql:8.0</small></div><div class="pt">3306</div><div class="st g">UP 17H</div></div>
+        </div></div>
+          <div class="side">
+            <div class="side-h"><b>STDOUT</b><span>dev · 最後 200 行</span><em>⌘K</em></div>
+            <div class="side-b">
+              <div><span class="t">10:40:58</span><span class="g">ready</span> in <span class="b">412</span> ms</div>
+            <div><span class="t">10:40:58</span>➜ Local: http://localhost:<span class="b">5173</span>/</div>
+            <div><span class="t">10:41:03</span>hmr update /src/routes/Home.tsx</div>
+            <div><span class="t">10:41:07</span>hmr update /src/ui/Btn.tsx</div>
+            <div><span class="t">10:41:12</span>proxy GET /api/me → :3001 <span class="g">200</span> 14ms</div>
+            <div><span class="t">10:41:19</span>rebuilt 38 modules <span class="b">96</span> ms</div>
+            <div><span class="t">10:41:22</span>hmr update /src/ui/Card.tsx</div>
+            <div><span class="t">10:41:26</span>proxy POST /api/save → :3001 <span class="g">201</span> 41ms</div>
+            <div><span class="t">10:41:31</span>hmr update /src/routes/Edit.tsx</div>
+            <div><span class="t">10:41:34</span><span class="g">ready</span> in <span class="b">88</span> ms</div>
+            </div>
+            <div class="side-f">Esc 返回 · ⌘L 收起</div>
+          </div>
+        </div>
+        <div class="foot"><span>新增專案</span><span>刷新</span><span>設定</span><span class="esc">ESC 關閉</span></div>
+      </article>
+      <div class="tag">明 · 右側日誌 724 × 620</div>
+    </div>
+  </div>
+
+  <div class="rowline">
+    <div class="slot">
+      <article class="panel dark">
+        <div class="mast"><span class="mk"></span><span class="wm">DEVDECK</span><span class="clk">10:41</span></div>
+        <div class="count"><b>4</b><div class="ct"><span>SERVICES RUNNING</span><span>OF 8 REGISTERED</span></div></div>
+        <div class="split">
+          <div class="list"><div class="grp"><div class="sec"><i>01</i><span>YEHOMEDESIGN</span><em>2 / 3</em></div>
+        <div class="row"><div class="nm">dev<small>vite · 前端</small></div><div class="pt">5173</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">server<small>node · API</small></div><div class="pt">3001</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">worker<small>上次退出码 0</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>02</i><span>LOTTERY-H5</span><em>1 / 2</em></div>
+        <div class="row"><div class="nm">dev<small>vite · 移动端</small></div><div class="pt">5174</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">seed<small>npm script · 写库</small></div><div class="pt">—</div><div class="st d">未運行</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>03</i><span>REA-AGENTS</span><em>0 / 2</em></div>
+        <div class="row"><div class="nm">start<small>候选证</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        <div class="row"><div class="nm">check<small>npm script</small></div><div class="pt">—</div><div class="st d">腳本</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>04</i><span>PODMAN · WSL</span><em>1 / 1</em></div>
+        <div class="row"><div class="nm">mysql80<small>mysql:8.0</small></div><div class="pt">3306</div><div class="st g">UP 17H</div></div>
+        </div></div>
+        </div>
+        <div class="foot"><span>新增專案</span><span>刷新</span><span>設定</span><span class="esc">ESC 關閉</span></div>
+      </article>
+      <div class="tag">暗 · 默認 400 × 620</div>
+    </div>
+    <div class="slot">
+      <article class="panel dark wide">
+        <div class="mast"><span class="mk"></span><span class="wm">DEVDECK</span><span class="clk">10:41</span></div>
+        <div class="count"><b>4</b><div class="ct"><span>SERVICES RUNNING</span><span>OF 8 REGISTERED</span></div></div>
+        <div class="split">
+          <div class="list"><div class="grp"><div class="sec"><i>01</i><span>YEHOMEDESIGN</span><em>2 / 3</em></div>
+        <div class="row hot"><div class="nm">dev<small>vite · 前端</small></div><div class="pt">5173</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">server<small>node · API</small></div><div class="pt">3001</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">worker<small>上次退出码 0</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>02</i><span>LOTTERY-H5</span><em>1 / 2</em></div>
+        <div class="row"><div class="nm">dev<small>vite · 移动端</small></div><div class="pt">5174</div><div class="st g">運行中</div></div>
+        <div class="row"><div class="nm">seed<small>npm script · 写库</small></div><div class="pt">—</div><div class="st d">未運行</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>03</i><span>REA-AGENTS</span><em>0 / 2</em></div>
+        <div class="row"><div class="nm">start<small>候选证</small></div><div class="pt">—</div><div class="st d">已停止</div></div>
+        <div class="row"><div class="nm">check<small>npm script</small></div><div class="pt">—</div><div class="st d">腳本</div></div>
+        </div>
+        <div class="grp"><div class="sec"><i>04</i><span>PODMAN · WSL</span><em>1 / 1</em></div>
+        <div class="row"><div class="nm">mysql80<small>mysql:8.0</small></div><div class="pt">3306</div><div class="st g">UP 17H</div></div>
+        </div></div>
+          <div class="side">
+            <div class="side-h"><b>STDOUT</b><span>dev · 最後 200 行</span><em>⌘K</em></div>
+            <div class="side-b">
+              <div><span class="t">10:40:58</span><span class="g">ready</span> in <span class="b">412</span> ms</div>
+            <div><span class="t">10:40:58</span>➜ Local: http://localhost:<span class="b">5173</span>/</div>
+            <div><span class="t">10:41:03</span>hmr update /src/routes/Home.tsx</div>
+            <div><span class="t">10:41:07</span>hmr update /src/ui/Btn.tsx</div>
+            <div><span class="t">10:41:12</span>proxy GET /api/me → :3001 <span class="g">200</span> 14ms</div>
+            <div><span class="t">10:41:19</span>rebuilt 38 modules <span class="b">96</span> ms</div>
+            <div><span class="t">10:41:22</span>hmr update /src/ui/Card.tsx</div>
+            <div><span class="t">10:41:26</span>proxy POST /api/save → :3001 <span class="g">201</span> 41ms</div>
+            <div><span class="t">10:41:31</span>hmr update /src/routes/Edit.tsx</div>
+            <div><span class="t">10:41:34</span><span class="g">ready</span> in <span class="b">88</span> ms</div>
+            </div>
+            <div class="side-f">Esc 返回 · ⌘L 收起</div>
+          </div>
+        </div>
+        <div class="foot"><span>新增專案</span><span>刷新</span><span>設定</span><span class="esc">ESC 關閉</span></div>
+      </article>
+      <div class="tag">暗 · 右側日誌 724 × 620</div>
+    </div>
+  </div>
+
+  <div class="tray">
+    <div class="ln"></div><div class="ln"></div><div class="ln"></div>
+    <div class="r"><span>▲</span><span>◤</span><span>▮▮</span><span class="t">10:41</span>
+      <div class="active"><div class="g"></div></div></div>
+  </div>
+  <div class="cap">
+    <div><span>圖標：白底紅方塊 / 暗底紅方塊，異常時方塊轉空心</span></div>
+    <div>400 • 724 × 620 · 圓角 0 · 細邊 · 跟隨系統主題</div>
+  </div>
+</div>
+</body>
+</html>

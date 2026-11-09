@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DevDeck · 方向 1 暗色命令面板</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --sans:"Inter","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
+  }
+  body{background:#08090B;font-family:var(--sans);color:#E8EAED;min-height:100vh;
+    background-image:radial-gradient(900px 520px at 78% -10%,rgba(90,120,190,.16),transparent 70%),
+                     radial-gradient(700px 420px at 8% 110%,rgba(60,90,140,.10),transparent 70%);}
+  .board{width:1440px;margin:0 auto;padding:44px 0 0;position:relative}
+  .head{padding:0 74px 26px}
+  .eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;color:#5E6672;text-transform:uppercase}
+  .h-title{font-size:23px;font-weight:600;letter-spacing:-.01em;margin-top:9px}
+  .h-note{font-size:12.5px;line-height:1.65;color:#9AA2AE;margin-top:8px;max-width:830px}
+  .h-note b{color:#C8CED8;font-weight:500}
+
+  .panels{display:flex;gap:64px;justify-content:center;align-items:flex-start;margin-top:6px}
+  .slot{display:flex;flex-direction:column;gap:12px;align-items:center}
+  .slot .tag{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:#5E6672;text-transform:uppercase}
+
+  /* ---------- 面板本体 ---------- */
+  .panel{width:400px;background:#101114;border:1px solid #22262C;border-radius:12px;overflow:hidden;
+    display:flex;flex-direction:column;
+    box-shadow:0 26px 60px rgba(0,0,0,.55),0 2px 0 rgba(255,255,255,.03) inset,0 0 0 1px rgba(0,0,0,.6);}
+  .panel.tall{height:620px}
+  .p-h{display:flex;align-items:center;gap:9px;padding:12px 13px 11px;border-bottom:1px solid #1C1F24;background:#121317}
+  .ico{width:23px;height:23px;border-radius:6px;display:grid;place-items:center;font-size:12px;font-weight:700;color:#B6CBEC;
+    background:linear-gradient(158deg,#2B3648,#191E27);border:1px solid #313A48}
+  .p-title{font-size:12.5px;font-weight:600;letter-spacing:.005em}
+  .p-title small{display:block;font-size:10px;letter-spacing:.13em;color:#8A929E;font-family:var(--mono);margin-top:2px;text-transform:uppercase}
+  .pill{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:11px;color:#8FE3AA;
+    background:#101F16;border:1px solid #1D3726;border-radius:100px;padding:3px 8px 3px 6px}
+  .pill i{width:5px;height:5px;border-radius:50%;background:#4ADE80;display:block;box-shadow:0 0 6px #4ADE80}
+  .body{padding:7px 6px 4px;flex:1;overflow:hidden}
+  .sec{display:flex;align-items:center;gap:7px;padding:10px 8px 5px}
+  .sec span{font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:#8A929E;font-weight:700}
+  .sec em{font-style:normal;margin-left:auto;font-size:10px;color:#8A929E;font-family:var(--mono)}
+  .row{display:grid;grid-template-columns:24px 1fr auto 26px;align-items:center;gap:10px;
+    height:39px;padding:0 8px;border-radius:6px}
+  .row.hot{background:#1A1C22;box-shadow:inset 0 0 0 1px #272C35}
+  .sq{width:24px;height:24px;border-radius:5px;background:#1C1F25;border:1px solid #282D36;
+    display:grid;place-items:center;font-family:var(--mono);font-size:11px;color:#A3ABB6}
+  .sq.run{color:#7FD8A1;border-color:#243A2C;background:#141F18}
+  .sq.stop{color:#8A929E}
+  .nm{font-size:12.5px;letter-spacing:-.003em;color:#EDEFF2;line-height:1.25}
+  .nm small{display:block;color:#8A929E;font-size:10.5px;letter-spacing:.02em;margin-top:1px}
+  .mt{font-family:var(--mono);font-size:11px;color:#98A0AB;letter-spacing:.01em}
+  .mt.g{color:#74C995}
+  .mt.d{color:#575D66}
+  .k{font-family:var(--mono);font-size:10px;color:#7C838C;text-align:right}
+  .row .act{font-family:var(--mono);font-size:11px;color:#8A929E;text-align:right}
+  .row.hot .act{color:#D6DBE3}
+
+  /* 日志抽屉 */
+  .drawer{margin:2px 8px 6px;border:1px solid #23272E;border-radius:8px;background:#0C0D10;overflow:hidden}
+  .d-h{display:flex;align-items:center;gap:8px;padding:7px 9px;border-bottom:1px solid #1C1F24;background:#111317}
+  .d-h b{font-size:10.5px;font-family:var(--mono);color:#C6CCD5;font-weight:500}
+  .d-h .sp{margin-left:auto;font-family:var(--mono);font-size:10px;color:#7C838C}
+  .d-h .live{font-family:var(--mono);font-size:10px;color:#7FD8A1}
+  .d-body{padding:7px 9px 9px;font-family:var(--mono);font-size:10.5px;line-height:1.85;color:#8B929D}
+  .d-body .t{color:#6E7581}
+  .d-body .g{color:#74C995}
+  .d-body .b{color:#7EA6E8}
+  .d-body .y{color:#D6B36A}
+  .p-f{border-top:1px solid #1C1F24;padding:8px 13px;display:flex;align-items:center;gap:12px;color:#8A929E;font-size:10.5px;background:#111317}
+  .p-f kbd{font-family:var(--mono);font-size:10px;background:#191C22;border:1px solid #282D36;border-radius:4px;padding:1px 4px;color:#8A919B}
+  .p-f .sp{margin-left:auto;font-family:var(--mono);font-size:10px;color:#7C838C}
+
+  /* 任务栏 mock */
+  .tray{width:1340px;margin:40px auto 0;height:44px;border-radius:10px 10px 0 0;background:#0E1013;border:1px solid #1B1E23;border-bottom:0;
+    display:flex;align-items:center;padding:0 14px;gap:8px}
+  .tray .ln{width:18px;height:18px;border-radius:4px;background:#171A1F;border:1px solid #23272E}
+  .tray .r{margin-left:auto;display:flex;align-items:center;gap:14px;font-family:var(--mono);font-size:9.5px;color:#6B7280}
+  .tray .r .t{color:#B9C0CA;font-size:10px}
+  .tray .active{width:30px;height:26px;border-radius:6px;background:#1B2028;border:1px solid #2B3340;display:grid;place-items:center}
+  .tray .active .g{width:13px;height:13px;border-radius:3px;background:linear-gradient(160deg,#8FB4E8,#4E7BC4)}
+  .cap{margin:16px auto 60px;width:1340px;display:flex;justify-content:space-between;font-size:11px;color:#5A606A}
+  .cap .l{display:flex;gap:22px}
+</style>
+</head>
+<body>
+<div class="board">
+  <div class="head">
+    <div class="eyebrow">Direction 01 — 暗色命令面板</div>
+    <div class="h-title">DevDeck · 一个可以用键盘走完的服务面板</div>
+    <div class="h-note">借 Raycast 的分组命令列表：分组标题压低、每行 39px、右侧只留端口或镜像，快捷键藏在最后 10px。底部一条快捷键条把「刷新 / 设置 / 关闭」变成不用看的东西。<b>大胆处</b>：整块面板是一个可全键盘操作的对象，⌘1…⌘9 直达服务。</div>
+  </div>
+
+  <div class="panels">
+    <div class="slot">
+      <div class="panel">
+        <header class="p-h">
+          <div class="ico">D</div>
+          <div class="p-title">DevDeck<small>4 running · poll 3s</small></div>
+          <div class="pill"><i></i>4 个运行中</div>
+        </header>
+        <div class="body">
+          <div class="sec"><span>yeshomedesign</span><em>2 / 3</em></div>
+          <div class="row hot"><div class="sq run">▤</div><div class="nm">dev<small>vite · 前端</small></div><div class="mt g">:5173</div><div class="k">⌘1</div></div>
+          <div class="row"><div class="sq run">▤</div><div class="nm">server<small>node · API</small></div><div class="mt g">:3001</div><div class="k">⌘2</div></div>
+          <div class="row"><div class="sq stop">▤</div><div class="nm">worker<small>已停止 · 上次退出码 0</small></div><div class="mt d">—</div><div class="k">⌘3</div></div>
+          <div class="sec"><span>lottery-h5</span><em>1 / 2</em></div>
+          <div class="row"><div class="sq run">▤</div><div class="nm">dev<small>vite · 移动端</small></div><div class="mt g">:5174</div><div class="k">⌘4</div></div>
+          <div class="row"><div class="sq">▤</div><div class="nm">seed<small>npm script · 写库</small></div><div class="mt d">未运行</div><div class="k">⌘5</div></div>
+          <div class="sec"><span>rea-agents</span><em>0 / 2</em></div>
+          <div class="row"><div class="sq stop">▤</div><div class="nm">start<small>已停止</small></div><div class="mt d">—</div><div class="k">⌘6</div></div>
+          <div class="sec"><span>Podman · WSL</span><em>1</em></div>
+          <div class="row"><div class="sq run">⬢</div><div class="nm">mysql80<small>mysql:8.0</small></div><div class="mt g">Up 17h</div><div class="k">⌘7</div></div>
+        </div>
+        <footer class="p-f"><kbd>⌘R</kbd>刷新<kbd>⌘,</kbd>设置<kbd>⌘N</kbd>添加<span class="sp">Esc 关闭</span></footer>
+      </div>
+      <div class="tag">状态 A · 默认</div>
+    </div>
+
+    <div class="slot">
+      <div class="panel tall">
+        <header class="p-h">
+          <div class="ico">D</div>
+          <div class="p-title">DevDeck<small>log · yeshomedesign / dev</small></div>
+          <div class="pill"><i></i>4 个运行中</div>
+        </header>
+        <div class="body">
+          <div class="sec"><span>yeshomedesign</span><em>2 / 3</em></div>
+          <div class="row"><div class="sq run">▤</div><div class="nm">dev<small>vite · 前端</small></div><div class="mt g">:5173</div><div class="act">■</div></div>
+          <div class="drawer">
+            <div class="d-h"><b>~/projects/yeshomedesign · dev</b><span class="live">● 跟随</span><span class="sp">第 812 行</span></div>
+            <div class="d-body">
+              <div><span class="t">10:40:58</span> <span class="g">ready</span> in <span class="b">412</span> ms</div>
+              <div><span class="t">10:40:58</span> ➜ Local: <span class="b">http://localhost:5173/</span></div>
+              <div><span class="t">10:41:03</span> hmr update <span class="y">/src/routes/Home.tsx</span></div>
+              <div><span class="t">10:41:07</span> hmr update <span class="y">/src/ui/Btn.tsx</span></div>
+              <div><span class="t">10:41:12</span> proxy <span class="b">GET /api/me</span> → :3001 <span class="g">200</span> 14ms</div>
+              <div><span class="t">10:41:19</span> rebuild 38 modules <span class="y">96</span> ms</div>
+              <div><span class="t">10:41:22</span> hmr update <span class="y">/src/ui/Card.tsx</span></div>
+              <div><span class="t">10:41:26</span> proxy <span class="b">POST /api/save</span> → :3001 <span class="g">201</span> 41ms</div>
+              <div><span class="t">10:41:31</span> hmr update <span class="y">/src/routes/Edit.tsx</span></div>
+              <div><span class="t">10:41:34</span> <span class="g">ready</span> in <span class="b">88</span> ms</div>
+            </div>
+          </div>
+          <div class="row"><div class="sq run">▤</div><div class="nm">server<small>node · API</small></div><div class="mt g">:3001</div><div class="act">■</div></div>
+          <div class="row"><div class="sq stop">▤</div><div class="nm">worker<small>已停止</small></div><div class="mt d">—</div><div class="act">▶</div></div>
+          <div class="sec"><span>Podman · WSL</span><em>1</em></div>
+          <div class="row"><div class="sq run">⬢</div><div class="nm">mysql80<small>mysql:8.0</small></div><div class="mt g">Up 17h</div><div class="act">■</div></div>
+          <div class="row"><div class="sq stop">⬢</div><div class="nm">redis7<small>exited · 未注册</small></div><div class="mt d">—</div><div class="act">▶</div></div>
+        </div>
+        <footer class="p-f"><kbd>⌘L</kbd>收起日志<kbd>⌘K</kbd>清屏<span class="sp">Esc 关闭</span></footer>
+      </div>
+      <div class="tag">状态 B · 展开日志（面板增高到 620）</div>
+    </div>
+  </div>
+
+  <div class="tray">
+    <div class="ln"></div><div class="ln"></div><div class="ln"></div>
+    <div class="r">
+      <span>▲</span><span>◤</span><span>▮▮</span>
+      <span class="t">10:41</span>
+      <div class="active"><div class="g"></div></div>
+    </div>
+  </div>
+  <div class="cap">
+    <div class="l"><span>图标：13px 渐变方块，异常时换红点版本</span><span>Tooltip：DevDeck · 4 个服务运行中</span></div>
+    <div>400 × 592 / 620 · 圆角 12 · 无边框</div>
+  </div>
+</div>
+</body>
+</html>

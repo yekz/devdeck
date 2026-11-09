@@ -1,0 +1,38 @@
+appId: com.chonghuo.devdeck
+productName: DevDeck
+copyright: Copyright © 2026 chonghuo
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - package.json
+
+extraResources:
+  # MCP server 要能被普通 node 直接跑（asar 里的东西 node 读不到），所以放到 asar 外
+  - from: dist/mcp
+    to: mcp
+  - from: examples
+    to: examples
+
+asarUnpack:
+  - dist/assets/**/*
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: DevDeck-${version}-setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: DevDeck
+  deleteAppDataOnUninstall: false

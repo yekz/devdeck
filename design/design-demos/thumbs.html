@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DevDeck · 六个候选缩略图</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --sans:"Inter","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;
+  }
+  body{background:#DCD9D3;font-family:var(--sans);padding:40px 36px 56px;color:#111}
+  h1{font-size:15px;font-weight:650;letter-spacing:.02em;margin-bottom:4px}
+  .sub{font-size:12px;color:#5b5b58;margin-bottom:26px}
+  .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:34px 30px}
+  .cell{display:flex;flex-direction:column;gap:9px}
+  .cap{font-size:11px;line-height:1.55;color:#3b3b38}
+  .cap b{display:block;font-size:12px;color:#111;font-weight:650;margin-bottom:2px}
+  .cap i{font-style:normal;color:#7a7873}
+  .frame{width:100%;aspect-ratio:400/600;overflow:hidden;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,.16),0 1px 0 rgba(0,0,0,.06);background:#fff}
+  .scaled{width:400px;height:600px;transform-origin:0 0}
+  .panel{width:400px;height:600px;overflow:hidden;position:relative;display:flex;flex-direction:column}
+
+  /* ============ d1 Vignelli 实用主义栅格 ============ */
+  .p1{background:#fff;font-family:var(--sans);color:#0A0A0A}
+  .p1-h{display:flex;align-items:center;gap:10px;padding:18px 20px 14px;border-top:5px solid #0A0A0A}
+  .p1-mark{width:19px;height:19px;background:#E4392A}
+  .p1-word{font-size:15px;font-weight:700;letter-spacing:-.02em}
+  .p1-state{margin-left:auto;font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;color:#3C3C3C}
+  .p1-ledger{display:grid;grid-template-columns:repeat(3,1fr) 1.2fr;border-top:1px solid #0A0A0A;border-bottom:1px solid #0A0A0A;margin:0 20px}
+  .p1-ledger>div{padding:9px 8px 8px;border-right:1px solid #0A0A0A;display:flex;flex-direction:column;gap:1px}
+  .p1-ledger>div:nth-child(3){border-right:1px solid #0A0A0A}
+  .p1-ledger>div:last-child{border-right:0;justify-content:flex-end;padding-bottom:10px}
+  .p1-ledger b{font-size:27px;font-weight:700;letter-spacing:-.045em;line-height:1}
+  .p1-ledger span{font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:#4A4A4A}
+  .p1-legend{font-family:var(--mono);font-size:9.5px;color:#7A7A7A;letter-spacing:.02em;text-align:right}
+  .p1-body{padding:2px 20px 0;flex:1}
+  .p1-grp{display:flex;align-items:baseline;gap:8px;margin-top:15px;padding-bottom:5px;border-bottom:1px solid #C9C9C4}
+  .p1-grp span{font-size:10px;letter-spacing:.13em;text-transform:uppercase;font-weight:650}
+  .p1-grp em{font-style:normal;margin-left:auto;font-family:var(--mono);font-size:9.5px;color:#8A8A85}
+  .p1-row{display:grid;grid-template-columns:9px 1fr auto 16px;align-items:center;gap:9px;height:33px;border-bottom:1px solid #EDEDE9}
+  .p1-row .nm{font-size:12.5px;font-weight:500;letter-spacing:-.005em}
+  .p1-row .mt{font-family:var(--mono);font-size:9.5px;color:#7E7E79;letter-spacing:.01em}
+  .p1-row .act{font-size:9px;color:#0A0A0A;text-align:right}
+  .p1-dot{width:7px;height:7px;border-radius:50%;background:#0A0A0A}
+  .p1-dot.off{background:#fff;box-shadow:inset 0 0 0 1.2px #9A9A95}
+  .p1-dot.err{background:#E4392A}
+  .p1-foot{margin-top:auto;border-top:1px solid #0A0A0A;padding:11px 20px 13px;display:flex;align-items:center;gap:14px}
+  .p1-foot .lnk{font-size:11px;color:#0000EE;text-decoration:underline;text-underline-offset:2px}
+  .p1-foot .sp{margin-left:auto;font-family:var(--mono);font-size:9.5px;color:#8A8A85}
+
+  /* ============ d2 原研哉 白盒 ============ */
+  .p2{background:#FCFBF9;color:#1B1B19;padding:26px 26px 18px}
+  .p2-kicker{font-size:9.5px;letter-spacing:.34em;text-transform:uppercase;color:#A8A5A0}
+  .p2-title{font-size:22px;font-weight:300;letter-spacing:.06em;margin-top:6px}
+  .p2-rule{height:1px;background:#EAE7E1;margin:20px 0 0}
+  .p2-body{flex:1;display:flex;flex-direction:column;justify-content:flex-start;margin-top:6px}
+  .p2-grp{display:flex;align-items:baseline;gap:10px;margin-top:21px}
+  .p2-grp span{font-size:11.5px;font-weight:400;letter-spacing:.09em;color:#3A3A36}
+  .p2-grp em{font-style:normal;font-size:9.5px;letter-spacing:.12em;color:#B4B0A9}
+  .p2-row{display:grid;grid-template-columns:5px 1fr auto;align-items:center;gap:12px;padding:11px 0 10px;border-bottom:1px solid #F1EEE9}
+  .p2-row:last-child{border-bottom:0}
+  .p2-row .nm{font-size:12.5px;font-weight:350;letter-spacing:.02em}
+  .p2-row .nm small{display:block;font-size:9.5px;color:#A39F98;letter-spacing:.06em;margin-top:2px}
+  .p2-row .st{font-size:9.5px;letter-spacing:.14em;color:#B4B0A9;text-transform:uppercase}
+  .p2-row .st.on{color:#3F6E52}
+  .p2-dot{width:5px;height:5px;border-radius:50%;background:#C9C5BD}
+  .p2-dot.on{background:#4C8A63}
+  .p2-row.hover{background:linear-gradient(to right,rgba(0,0,0,.028),rgba(0,0,0,0))}
+  .p2-foot{margin-top:auto;padding-top:16px;display:flex;align-items:center;gap:16px;border-top:1px solid #F1EEE9}
+  .p2-foot .lnk{font-size:10px;letter-spacing:.1em;color:#8C8882;text-decoration:none;border-bottom:1px solid #DDD9D2;padding-bottom:2px}
+  .p2-foot .sp{margin-left:auto;font-size:9px;letter-spacing:.1em;color:#C2BEB7}
+
+  /* ============ d3 Raycast 暗色命令面板 ============ */
+  .p3{background:#101114;color:#E7E8EA;border:1px solid #1E2025;font-family:var(--sans)}
+  .p3-h{display:flex;align-items:center;gap:9px;padding:13px 14px 12px;border-bottom:1px solid #1B1D22}
+  .p3-ico{width:22px;height:22px;border-radius:6px;background:linear-gradient(155deg,#2E3A52,#1B1F2A);border:1px solid #2C333F;display:grid;place-items:center;font-size:10px;font-weight:700;color:#9FB4D8}
+  .p3-word{font-size:12.5px;font-weight:600;letter-spacing:.01em}
+  .p3-pill{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:10px;color:#8CE0A6;background:#132019;border:1px solid #1E3527;border-radius:100px;padding:3px 8px 3px 6px}
+  .p3-pill i{width:5px;height:5px;border-radius:50%;background:#4ADE80;display:block}
+  .p3-body{flex:1;padding:9px 7px 0;overflow:hidden}
+  .p3-sec{display:flex;align-items:center;gap:7px;padding:9px 7px 5px}
+  .p3-sec span{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:#63686F;font-weight:600}
+  .p3-sec em{font-style:normal;margin-left:auto;font-size:9px;color:#4B5057;font-family:var(--mono)}
+  .p3-row{display:grid;grid-template-columns:24px 1fr auto 22px;align-items:center;gap:10px;height:36px;padding:0 7px;border-radius:6px}
+  .p3-row.hover{background:#1A1C22;box-shadow:inset 0 0 0 1px #262A32}
+  .p3-sq{width:24px;height:24px;border-radius:5px;background:#1D2027;border:1px solid #292D35;display:grid;place-items:center;font-size:10px;color:#9AA1AB}
+  .p3-nm{font-size:12.5px;letter-spacing:-.005em}
+  .p3-nm small{color:#6E747C;font-size:10.5px;margin-left:6px;letter-spacing:.01em}
+  .p3-mt{font-family:var(--mono);font-size:10px;color:#7C838C}
+  .p3-mt.g{color:#6FB98A}
+  .p3-mt.d{color:#5A6068}
+  .p3-key{font-family:var(--mono);font-size:9px;color:#5A6068;text-align:right}
+  .p3-foot{border-top:1px solid #1B1D22;padding:8px 14px;display:flex;align-items:center;gap:13px;color:#5E646C;font-size:9.5px}
+  .p3-foot kbd{font-family:var(--mono);font-size:9px;background:#1A1D23;border:1px solid #272B33;border-radius:4px;padding:1px 4px;color:#8A919B}
+  .p3-foot .sp{margin-left:auto;font-family:var(--mono);font-size:9px}
+
+  /* ============ d4 Docker Desktop 浅色卡片 ============ */
+  .p4{background:#F4F5F7;color:#101114}
+  .p4-h{display:flex;align-items:center;gap:8px;padding:15px 16px 13px;background:#fff;border-bottom:1px solid #E5E7EB}
+  .p4-word{font-size:13px;font-weight:650;letter-spacing:-.01em}
+  .p4-sub{font-size:10.5px;color:#8A9099;margin-left:2px}
+  .p4-h .r{margin-left:auto;display:flex;gap:6px;align-items:center}
+  .p4-chip{font-size:10px;color:#0566D9;background:#EAF2FE;border-radius:5px;padding:3px 7px;font-weight:550}
+  .p4-body{flex:1;padding:11px 12px 0;overflow:hidden}
+  .p4-grp{display:flex;align-items:baseline;gap:6px;padding:8px 4px 7px}
+  .p4-grp span{font-size:11.5px;font-weight:650;letter-spacing:-.005em}
+  .p4-grp em{font-style:normal;font-size:10px;color:#9AA1AA}
+  .p4-card{background:#fff;border:1px solid #E4E6EA;border-radius:9px;padding:10px 11px;margin-bottom:7px;box-shadow:0 1px 1px rgba(16,17,20,.03)}
+  .p4-c1{display:flex;align-items:center;gap:7px}
+  .p4-c1 b{font-size:12px;font-weight:600}
+  .p4-tag{font-size:9px;font-weight:600;letter-spacing:.02em;border-radius:100px;padding:2px 7px 2px 6px;display:flex;align-items:center;gap:4px}
+  .p4-tag i{width:4px;height:4px;border-radius:50%;display:block;background:currentColor}
+  .p4-tag.run{color:#0E7A45;background:#E6F6EC}
+  .p4-tag.stop{color:#6B7280;background:#F0F1F3}
+  .p4-c2{display:flex;align-items:center;gap:6px;margin-top:7px}
+  .p4-port{font-family:var(--mono);font-size:9.5px;color:#1F6FEB;background:#F0F6FE;border:1px solid #DCEAFD;border-radius:4px;padding:2px 5px}
+  .p4-cpu{margin-left:auto;display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:9px;color:#98A0AA}
+  .p4-spark{display:flex;align-items:flex-end;gap:1.5px;height:11px}
+  .p4-spark b{width:2px;background:#CFE0F5;display:block;border-radius:1px}
+  .p4-c3{margin-top:8px;padding-top:7px;border-top:1px solid #F2F3F5;display:flex;gap:6px}
+  .p4-btn{font-size:9.5px;color:#3C4657;border:1px solid #E1E4E9;background:#FBFCFD;border-radius:5px;padding:3px 8px;font-weight:550}
+  .p4-btn.p{background:#0566D9;border-color:#0566D9;color:#fff}
+  .p4-foot{background:#fff;border-top:1px solid #E5E7EB;padding:9px 16px;display:flex;align-items:center;gap:12px;font-size:10px;color:#7A828C}
+  .p4-foot .lnk{color:#0566D9;font-weight:600}
+  .p4-foot .sp{margin-left:auto;font-family:var(--mono);font-size:9px;color:#AEB4BC}
+
+  /* ============ d5 Bloomberg 粗野主义版面 ============ */
+  .p5{background:#fff;color:#000;font-family:var(--sans)}
+  .p5-top{border-top:9px solid #000;padding:11px 16px 0;display:flex;align-items:flex-end;gap:8px}
+  .p5-brand{font-size:10px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;line-height:1.2}
+  .p5-brand span{display:block;font-weight:400;letter-spacing:.16em;color:#555;font-size:8px;margin-top:2px}
+  .p5-time{margin-left:auto;font-family:var(--mono);font-size:9px;letter-spacing:.03em;color:#000;padding-bottom:2px}
+  .p5-num{display:flex;align-items:flex-start;gap:6px;padding:2px 16px 4px}
+  .p5-num b{font-size:74px;line-height:.86;font-weight:700;letter-spacing:-.055em}
+  .p5-num .t{padding-top:9px}
+  .p5-num .t em{display:block;font-style:normal;font-size:12px;font-weight:700;letter-spacing:.02em;line-height:1.25}
+  .p5-num .t span{font-size:9.5px;letter-spacing:.12em;color:#666;text-transform:uppercase}
+  .p5-rule{height:3px;background:#000;margin:0 16px}
+  .p5-cols{display:grid;grid-template-columns:1fr 74px;padding:0 16px;border-bottom:1px solid #000;margin-top:4px}
+  .p5-cols>div{padding:5px 0;font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:#000;font-weight:700}
+  .p5-cols>div:last-child{text-align:right;font-family:var(--mono);letter-spacing:.02em;color:#666;font-weight:400}
+  .p5-body{flex:1;padding:0 16px;overflow:hidden}
+  .p5-sec{display:flex;align-items:center;gap:0;margin-top:11px;background:#000;color:#fff;height:17px}
+  .p5-sec span{font-size:8.5px;letter-spacing:.16em;text-transform:uppercase;font-weight:700;padding:0 6px}
+  .p5-sec em{font-style:normal;margin-left:auto;font-family:var(--mono);font-size:8.5px;padding:0 6px;color:#C9C9C9}
+  .p5-row{display:grid;grid-template-columns:1fr 62px;align-items:baseline;gap:6px;padding:6px 0 5px;border-bottom:1px solid #D8D8D4}
+  .p5-row .l{display:flex;align-items:baseline;gap:6px;min-width:0}
+  .p5-row .nm{font-size:12px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .p5-row .pt{font-family:var(--mono);font-size:8.5px;color:#0000EE;text-decoration:underline;white-space:nowrap}
+  .p5-row .st{font-family:var(--mono);font-size:8.5px;letter-spacing:.06em;text-align:right;text-transform:uppercase;white-space:nowrap}
+  .p5-row .st.g{color:#00A33E}
+  .p5-row .st.d{color:#8A8A85}
+  .p5-foot{margin-top:auto;padding:9px 16px 12px;border-top:3px solid #000;display:flex;align-items:center;gap:12px}
+  .p5-foot .lnk{font-size:10.5px;color:#0000EE;text-decoration:underline;font-weight:500}
+  .p5-foot .sp{margin-left:auto;font-family:var(--mono);font-size:8.5px;color:#666}
+
+  /* ============ d6 田中一光 几何构成 ============ */
+  .p6{background:#F2ECDF;color:#171310;font-family:var(--sans);display:grid;grid-template-columns:74px 1fr;grid-template-rows:1fr auto}
+  .p6-rail{border-right:1px solid #171310;padding:14px 0 10px;display:flex;flex-direction:column;align-items:center;gap:0}
+  .p6-mark{width:22px;height:22px;background:#D9381E}
+  .p6-v{writing-mode:vertical-rl;text-orientation:upright;font-family:var(--serif);font-weight:900;font-size:23px;letter-spacing:.22em;color:#171310;margin-top:16px}
+  .p6-v::first-line{color:#D9381E}
+  .p6-rail .y{font-family:var(--mono);font-size:8px;letter-spacing:.14em;color:#6B6152;margin-top:auto;writing-mode:vertical-rl}
+  .p6-main{padding:14px 13px 0 13px;min-width:0}
+  .p6-bar{display:flex;align-items:center;gap:7px;border-bottom:2px solid #171310;padding-bottom:6px}
+  .p6-bar b{font-size:12.5px;letter-spacing:.06em;font-weight:800}
+  .p6-bar .n{margin-left:auto;font-family:var(--mono);font-size:9px;color:#4A4034}
+  .p6-bar .dot3{display:flex;gap:3px}
+  .p6-bar .dot3 i{width:7px;height:7px;border-radius:50%;background:#D9381E;display:block}
+  .p6-bar .dot3 i:nth-child(2){background:#D9A521}
+  .p6-bar .dot3 i:nth-child(3){background:#171310}
+  .p6-grp{display:inline-flex;align-items:center;gap:5px;margin:12px 0 6px;background:#171310;color:#F2ECDF;padding:2px 7px}
+  .p6-grp span{font-size:9.5px;letter-spacing:.1em;font-weight:700}
+  .p6-grp em{font-style:normal;font-family:var(--mono);font-size:8.5px;color:#D9A521}
+  .p6-tiles{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .p6-tile{background:#F8F3E8;border:1px solid #171310;padding:8px 8px 7px;position:relative;overflow:hidden;height:78px}
+  .p6-tile .q{position:absolute;top:-1px;right:-1px;width:34px;height:34px;background:#F2ECDF;border-left:1px solid #171310;border-bottom:1px solid #171310;border-bottom-left-radius:34px}
+  .p6-tile .q::after{content:"";position:absolute;width:11px;height:11px;border-radius:50%;background:#171310;right:9px;top:9px}
+  .p6-tile.on .q{background:#D9381E;border-color:#171310}
+  .p6-tile.on .q::after{background:#F8F3E8}
+  .p6-tile.wide{grid-column:1/-1;height:64px}
+  .p6-tile .nm{font-family:var(--serif);font-size:14px;font-weight:900;letter-spacing:.02em;line-height:1.15;padding-right:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .p6-tile .meta{font-family:var(--mono);font-size:8.5px;color:#5A4F40;margin-top:5px;letter-spacing:.02em}
+  .p6-tile .lb{display:inline-block;margin-top:6px;font-size:8px;letter-spacing:.08em;background:#D9381E;color:#F8F3E8;padding:1.5px 5px;font-weight:700}
+  .p6-tile .lb.n{background:#171310}
+  .p6-tile .lb.k{background:#D9A521;color:#171310}
+  .p6-foot{grid-column:1/-1;border-top:1px solid #171310;padding:6px 13px;display:flex;align-items:center;gap:10px;font-size:9px;letter-spacing:.06em;color:#4A4034}
+  .p6-foot .sp{margin-left:auto;font-family:var(--mono);font-size:8px}
+</style>
+</head>
+<body>
+<h1>DevDeck · 六个候选（同一份真实内容，只换设计）</h1>
+<p class="sub">400 × 600 面板 / 缩略图。三套逻辑各两个候选：最佳设计师 ×2 · 同媒介现实参照 ×2 · 秒数轮盘 ×2（S=20 → 网页 #1、东亚 #9）</p>
+
+<div class="grid">
+
+  <!-- ================= d1 ================= -->
+  <div class="cell">
+    <div class="frame"><div class="scaled" style="transform:scale(.855)">
+      <article class="panel p1">
+        <header class="p1-h">
+          <div class="p1-mark"></div>
+          <div class="p1-word">DevDeck</div>
+          <div class="p1-state">4 / 7 RUNNING</div>
+        </header>
+        <div class="p1-ledger">
+          <div><b>4</b><span>运行</span></div>
+          <div><b>3</b><span>停止</span></div>
+          <div><b>0</b><span>异常</span></div>
+          <div class="p1-legend">轮询 3s<br>WSL · rootful</div>
+        </div>
+        <div class="p1-body">
+          <div class="p1-grp"><span>yeshomedesign</span><em>2 / 3</em></div>
+          <div class="p1-row"><i class="p1-dot"></i><span class="nm">dev</span><span class="mt">localhost:5173</span><span class="act">■</span></div>
+          <div class="p1-row"><i class="p1-dot"></i><span class="nm">server</span><span class="mt">localhost:3001</span><span class="act">■</span></div>
+          <div class="p1-row"><i class="p1-dot off"></i><span class="nm">worker</span><span class="mt">已停止</span><span class="act">▶</span></div>
+          <div class="p1-grp"><span>lottery-h5</span><em>1 / 1</em></div>
+          <div class="p1-row"><i class="p1-dot"></i><span class="nm">dev</span><span class="mt">localhost:5174</span><span class="act">■</span></div>
+          <div class="p1-grp"><span>rea-agents</span><em>0 / 1</em></div>
+          <div class="p1-row"><i class="p1-dot off"></i><span class="nm">start</span><span class="mt">已停止</span><span class="act">▶</span></div>
+          <div class="p1-grp"><span>Podman · WSL</span><em>1 容器</em></div>
+          <div class="p1-row"><i class="p1-dot"></i><span class="nm">mysql80</span><span class="mt">mysql:8.0 · 3306</span><span class="act">■</span></div>
+        </div>
+        <footer class="p1-foot"><a class="lnk">＋ 添加项目</a><span class="lnk">⟳ 刷新</span><span class="sp">Esc 关闭</span></footer>
+      </article>
+    </div></div>
+    <div class="cap"><b>1 · 栅格实用主义</b><i>最佳设计师｜Massimo Vignelli</i><br>发丝线分栏 + 表格化账目；大胆处：页头三格大数字总账。</div>
+  </div>
+
+  <!-- ================= d2 ================= -->
+  <div class="cell">
+    <div class="frame"><div class="scaled" style="transform:scale(.855)">
+      <article class="panel p2">
+        <div class="p2-kicker">DevDeck</div>
+        <div class="p2-title">开发服务</div>
+        <div class="p2-rule"></div>
+        <div class="p2-body">
+          <div class="p2-grp"><span>yeshomedesign</span><em>2 / 3 运行</em></div>
+          <div class="p2-row"><i class="p2-dot on"></i><span class="nm">dev<small>localhost:5173</small></span><span class="st on">运行中</span></div>
+          <div class="p2-row hover"><i class="p2-dot on"></i><span class="nm">server<small>localhost:3001</small></span><span class="st on">运行中</span></div>
+          <div class="p2-row"><i class="p2-dot"></i><span class="nm">worker<small>已停止 · 无输出</small></span><span class="st">已停止</span></div>
+          <div class="p2-grp"><span>lottery-h5</span><em>1 / 1 运行</em></div>
+          <div class="p2-row"><i class="p2-dot on"></i><span class="nm">dev<small>localhost:5174</small></span><span class="st on">运行中</span></div>
+          <div class="p2-grp"><span>Podman · WSL</span><em>1 个容器</em></div>
+          <div class="p2-row"><i class="p2-dot on"></i><span class="nm">mysql80<small>mysql:8.0 · Up 17h</small></span><span class="st on">运行中</span></div>
+        </div>
+        <div class="p2-foot"><a class="lnk">添加项目</a><a class="lnk">设置</a><span class="sp">3 秒刷新 · Esc</span></div>
+      </article>
+    </div></div>
+    <div class="cap"><b>2 · 白盒 · 几乎无装饰</b><i>最佳设计师｜原研哉</i><br>只剩点与字；大胆处：整屏留白，颜色只在状态点上出现。</div>
+  </div>
+
+  <!-- ================= d3 ================= -->
+  <div class="cell">
+    <div class="frame"><div class="scaled" style="transform:scale(.855)">
+      <article class="panel p3">
+        <header class="p3-h">
+          <div class="p3-ico">D</div>
+          <div class="p3-word">DevDeck</div>
+          <div class="p3-pill"><i></i>4 个运行中</div>
+        </header>
+        <div class="p3-body">
+          <div class="p3-sec"><span>yeshomedesign</span><em>2/3</em></div>
+          <div class="p3-row"><div class="p3-sq">▤</div><div class="p3-nm">dev<small>vite</small></div><div class="p3-mt g">:5173</div><div class="p3-key">⌘1</div></div>
+          <div class="p3-row hover"><div class="p3-sq">▤</div><div class="p3-nm">server<small>node</small></div><div class="p3-mt g">:3001</div><div class="p3-key">⌘2</div></div>
+          <div class="p3-row"><div class="p3-sq">▤</div><div class="p3-nm">worker<small>已停止</small></div><div class="p3-mt d">—</div><div class="p3-key">⌘3</div></div>
+          <div class="p3-sec"><span>lottery-h5</span><em>1/1</em></div>
+          <div class="p3-row"><div class="p3-sq">▤</div><div class="p3-nm">dev<small>vite</small></div><div class="p3-mt g">:5174</div><div class="p3-key">⌘4</div></div>
+          <div class="p3-sec"><span>Podman · WSL</span><em>1</em></div>
+          <div class="p3-row"><div class="p3-sq">⬢</div><div class="p3-nm">mysql80<small>mysql:8.0</small></div><div class="p3-mt g">Up 17h</div><div class="p3-key">⌘5</div></div>
+        </div>
+        <footer class="p3-foot"><kbd>⌘R</kbd>刷新<kbd>⌘,</kbd>设置<span class="sp">Esc 关闭</span></footer>
+      </article>
+    </div></div>
+    <div class="cap"><b>3 · 暗色命令面板</b><i>现实参照｜Raycast</i><br>分组列表 + 键盘序号 + 底部快捷键条；大胆处：把面板做成可全键盘操作的命令面板。</div>
+  </div>
+
+  <!-- ================= d4 ================= -->
+  <div class="cell">
+    <div class="frame"><div class="scaled" style="transform:scale(.855)">
+      <article class="panel p4">
+        <header class="p4-h">
+          <div class="p4-word">DevDeck</div>
+          <div class="p4-sub">4 个运行中</div>
+          <div class="r"><span class="p4-chip">⟳ 3s</span></div>
+        </header>
+        <div class="p4-body">
+          <div class="p4-grp"><span>yeshomedesign</span><em>2 / 3</em></div>
+          <div class="p4-card">
+            <div class="p4-c1"><b>dev</b><span class="p4-tag run"><i></i>运行中</span></div>
+            <div class="p4-c2"><span class="p4-port">localhost:5173</span>
+              <span class="p4-cpu"><span class="p4-spark"><b style="height:4px"></b><b style="height:7px"></b><b style="height:5px"></b><b style="height:9px"></b><b style="height:6px"></b><b style="height:8px"></b></span>2.4%</span>
+            </div>
+            <div class="p4-c3"><span class="p4-btn">■ 停止</span><span class="p4-btn">日志</span><span class="p4-btn">↗ 打开</span></div>
+          </div>
+          <div class="p4-card">
+            <div class="p4-c1"><b>server</b><span class="p4-tag run"><i></i>运行中</span></div>
+            <div class="p4-c2"><span class="p4-port">localhost:3001</span>
+              <span class="p4-cpu"><span class="p4-spark"><b style="height:6px"></b><b style="height:5px"></b><b style="height:8px"></b><b style="height:4px"></b><b style="height:7px"></b><b style="height:5px"></b></span>1.1%</span>
+            </div>
+          </div>
+          <div class="p4-card">
+            <div class="p4-c1"><b>worker</b><span class="p4-tag stop"><i></i>已停止</span></div>
+            <div class="p4-c3" style="border-top:0;padding-top:0;margin-top:8px"><span class="p4-btn p">▶ 启动</span><span class="p4-btn">日志</span></div>
+          </div>
+          <div class="p4-grp"><span>Podman · WSL</span><em>1</em></div>
+          <div class="p4-card">
+            <div class="p4-c1"><b>mysql80</b><span class="p4-tag run"><i></i>运行中</span></div>
+            <div class="p4-c2"><span class="p4-port">3306</span><span class="p4-cpu">mysql:8.0 · Up 17h</span></div>
+          </div>
+        </div>
+        <footer class="p4-foot"><span class="lnk">＋ 添加项目</span><span>⚙ 设置</span><span class="sp">localhost 转发</span></footer>
+      </article>
+    </div></div>
+    <div class="cap"><b>4 · 浅色卡片 · 每服务一卡</b><i>现实参照｜Docker Desktop 容器面板</i><br>状态胶囊 + 端口 chip + 迷你占用图；大胆处：一个服务就是一张可操作的卡。</div>
+  </div>
+
+  <!-- ================= d5 ================= -->
+  <div class="cell">
+    <div class="frame"><div class="scaled" style="transform:scale(.855)">
+      <article class="panel p5">
+        <div class="p5-top">
+          <div class="p5-brand">DevDeck<span>LOCAL SERVICES / 开发服务</span></div>
+          <div class="p5-time">10:41</div>
+        </div>
+        <div class="p5-num">
+          <b>4</b>
+          <div class="t"><em>个服务<br>正在运行</em><span>of 7 registered</span></div>
+        </div>
+        <div class="p5-rule"></div>
+        <div class="p5-cols"><div>SERVICE</div><div>STATE</div></div>
+        <div class="p5-body">
+          <div class="p5-sec"><span>yeshomedesign</span><em>2/3</em></div>
+          <div class="p5-row"><div class="l"><span class="nm">dev</span><span class="pt">5173</span></div><span class="st g">运行中</span></div>
+          <div class="p5-row"><div class="l"><span class="nm">server</span><span class="pt">3001</span></div><span class="st g">运行中</span></div>
+          <div class="p5-row"><div class="l"><span class="nm">worker</span><span class="pt">—</span></div><span class="st d">已停止</span></div>
+          <div class="p5-sec"><span>lottery-h5</span><em>1/1</em></div>
+          <div class="p5-row"><div class="l"><span class="nm">dev</span><span class="pt">5174</span></div><span class="st g">运行中</span></div>
+          <div class="p5-sec"><span>rea-agents</span><em>0/1</em></div>
+          <div class="p5-row"><div class="l"><span class="nm">start</span><span class="pt">—</span></div><span class="st d">已停止</span></div>
+          <div class="p5-sec"><span>Podman · WSL</span><em>1</em></div>
+          <div class="p5-row"><div class="l"><span class="nm">mysql80</span><span class="pt">3306</span></div><span class="st g">Up 17h</span></div>
+        </div>
+        <div class="p5-foot"><a class="lnk">＋ 添加项目</a><span class="sp">⟳ 3s · Esc</span></div>
+      </article>
+    </div></div>
+    <div class="cap"><b>5 · 编辑级粗野主义</b><i>秒数轮盘｜网页 #1 Bloomberg Businessweek</i><br>黑条分区 + 超大字压小正文 + 蓝色下划线端口；大胆处：一个 74px 的运行数压住整页账目。</div>
+  </div>
+
+  <!-- ================= d6 ================= -->
+  <div class="cell">
+    <div class="frame"><div class="scaled" style="transform:scale(.855)">
+      <article class="panel p6">
+        <div class="p6-rail">
+          <div class="p6-mark"></div>
+          <div class="p6-v">開發服務</div>
+          <div class="y">DEV / 07</div>
+        </div>
+        <div class="p6-main">
+          <div class="p6-bar">
+            <b>DevDeck</b>
+            <span class="dot3"><i></i><i></i><i></i></span>
+            <span class="n">4 運行</span>
+          </div>
+          <div class="p6-grp"><span>YESHOMEDESIGN</span><em>2/3</em></div>
+          <div class="p6-tiles">
+            <div class="p6-tile on"><div class="q"></div><div class="nm">dev</div><div class="meta">:5173</div><div class="lb">運行</div></div>
+            <div class="p6-tile on"><div class="q"></div><div class="nm">server</div><div class="meta">:3001</div><div class="lb">運行</div></div>
+            <div class="p6-tile wide"><div class="q"></div><div class="nm">worker</div><div class="meta">已停止 · 無輸出</div><div class="lb n">啟動</div></div>
+          </div>
+          <div class="p6-grp"><span>LOTTERY-H5</span><em>1/1</em></div>
+          <div class="p6-tiles">
+            <div class="p6-tile on"><div class="q"></div><div class="nm">dev</div><div class="meta">:5174</div><div class="lb">運行</div></div>
+            <div class="p6-tile"><div class="q"></div><div class="nm">seed</div><div class="meta">腳本</div><div class="lb k">執行</div></div>
+          </div>
+          <div class="p6-grp"><span>PODMAN · WSL</span><em>1</em></div>
+          <div class="p6-tiles">
+            <div class="p6-tile on"><div class="q"></div><div class="nm">mysql80</div><div class="meta">mysql:8.0 · 3306</div><div class="lb">UP 17H</div></div>
+          </div>
+        </div>
+        <div class="p6-foot"><span>＋ 新增項目</span><span class="sp">輪詢 3s · ESC</span></div>
+      </article>
+    </div></div>
+    <div class="cap"><b>6 · 几何构成 · 竖排题签</b><i>秒数轮盘｜东亚 #9 田中一光</i><br>方与四分之一圆拼成状态 + 竖排红题；大胆处：一个服务一块几何砖，切换状态就是填充/镂空。</div>
+  </div>
+
+</div>
+<script>
+  // 让缩略图按容器宽度等比缩放
+  function fit(){
+    document.querySelectorAll('.frame').forEach(f=>{
+      const p = f.firstElementChild;
+      p.style.transform = 'scale(' + (f.clientWidth/400) + ')';
+    });
+  }
+  window.addEventListener('resize', fit); fit();
+</script>
+</body>
+</html>

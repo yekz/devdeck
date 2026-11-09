@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "project": "Demo 示例项目",
+  "services": [
+    {
+      "id": "dev",
+      "name": "开发服务器",
+      "type": "command",
+      "cmd": "node scripts/dev.mjs",
+      "port": 4321,
+      "url": "http://127.0.0.1:4321",
+      "subtitle": "node · 静态页",
+      "readyRegex": "listening"
+    },
+    {
+      "id": "worker",
+      "name": "后台 Worker",
+      "type": "command",
+      "cmd": "node scripts/worker.mjs",
+      "subtitle": "node · 每 2 秒一次",
+      "readyRegex": "worker started"
+    },
+    {
+      "id": "mysql",
+      "name": "MySQL 8.0",
+      "type": "podman",
+      "container": "mysql80",
+      "port": 3306
+    }
+  ]
+}
