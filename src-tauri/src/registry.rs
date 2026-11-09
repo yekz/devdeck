@@ -1,0 +1,1396 @@
+//! 服务注册表：把发现的 devdeck.json 变成可操作的服务，维护状态机、进程、日志与 Podman 同步。
+use crate::config::{RuntimeRecord, RuntimesStore};
+use crate::discovery::{DiscoveredProject, DiscoveryResult};
+use crate::logs::LogBuffer;
+use crate::model::*;
+use crate::podman::{self, Container};
+use crate::proc;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// 容器这类「哪台机器都能用」的服务统一挂在全局分组里
+pub const GLOBAL_GROUP: &str = "全局";
+
+pub const START_TIMEOUT_MS: u64 = 60_000;
+pub const PODMAN_VISIBLE_MS: u64 = 5_000;
+pub const PODMAN_HIDDEN_MS: u64 = 30_000;
+pub const PODMAN_BACKOFF_MS: u64 = 120_000;
+
+/// 杀掉占着端口的进程，并等内核真的把端口释放掉。
+/// 只杀一次就立刻启动，很容易被 vite 的 strictPort 撞回 EADDRINUSE：进程退出、句柄回收、
+/// 端口从 LISTENING 消失之间有几十到几百毫秒的窗口。最多三轮，仍然占着就返回 false。
+pub fn force_free_port(port: u16) -> bool {
+    if !proc::probe_port(port) {
+        return true;
+    }
+    for _ in 0..3 {
+        let pids = proc::port_owner_pids(port);
+        if pids.is_empty() {
+            // 认不出占用者，再等也没意义——如实回报，让界面提示用户手动处理
+            return false;
+        }
+        for pid in pids {
+            proc::kill_tree(pid);
+        }
+        let start = std::time::Instant::now();
+        while proc::probe_port(port) && start.elapsed() < Duration::from_millis(1500) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !proc::probe_port(port) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 停下服务后要不要顺手清端口：只清「自己管端口」的服务声明过的端口。
+/// `npm run dev` 会套 npm → cmd → node 好几层，taskkill /T 偶尔只带走中间层，
+/// 剩下的 vite 一直占着端口，下一次「启动」就成了「端口被占」，用户看到的就是「强启没用」。
+fn should_sweep_port(port: Option<u16>, self_managed: bool) -> Option<u16> {
+    if self_managed {
+        return None;
+    }
+    port
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn id_for(project_dir: &Path, def: &ServiceDef) -> String {
+    if def.kind == "podman" {
+        format!("podman:{}", def.container.clone().unwrap_or_default())
+    } else {
+        format!("{}:{}:{}", def.kind, project_dir.to_string_lossy(), def.id)
+    }
+}
+
+pub fn group_name(kind: &str, project: &str) -> String {
+    if kind == "podman" {
+        GLOBAL_GROUP.to_string()
+    } else {
+        project.to_string()
+    }
+}
+
+/// 全局分组永远排第一，其余按名字排
+pub fn group_sort_key(name: &str) -> (bool, String) {
+    (name != GLOBAL_GROUP, name.to_string())
+}
+
+pub fn first_port(ports: &str) -> Option<u16> {
+    let host = ports.split("->").next()?;
+    host.split(',').next()?.trim().parse::<u16>().ok()
+}
+
+pub fn auto_start_wanted(settings: &Settings, id: &str, def: &ServiceDef) -> bool {
+    settings.auto_start.get(id).copied().unwrap_or_else(|| def.auto_start.unwrap_or(false))
+}
+
+pub fn auto_restart_wanted(settings: &Settings, id: &str, def: &ServiceDef) -> bool {
+    settings.auto_restart.get(id).copied().unwrap_or_else(|| def.auto_restart.unwrap_or(false))
+}
+
+fn idle_state(state: &str) -> bool {
+    state == "stopped" || state == "error" || state == "unavailable" || state == "blocked"
+}
+
+struct Svc {
+    id: String,
+    kind: String,
+    name: String,
+    project: String,
+    project_path: Option<String>,
+    def: ServiceDef,
+    order: usize,
+    state: String,
+    owner: String,
+    port: Option<u16>,
+    url: Option<String>,
+    subtitle: String,
+    status: String,
+    detail: String,
+    since: u64,
+    error_line: Option<String>,
+    logs: Arc<Mutex<LogBuffer>>,
+    child: Option<Child>,
+    pid: Option<u32>,
+    intent_stop: bool,
+    ready_seen: Arc<AtomicBool>,
+    started_at: u64,
+    pending_restart: bool,
+    /// 端口被占时的 (端口, 占用者 pid)，界面据此问「要不要杀掉」
+    blocked: Option<(u16, Vec<u32>)>,
+    last_usage: Option<(u64, u64)>,
+    cpu_pct: Option<f32>,
+    mem_bytes: Option<u64>,
+}
+
+impl Svc {
+    fn can_start(&self) -> bool {
+        match self.kind.as_str() {
+            "command" => idle_state(&self.state) || self.state == "blocked",
+            "podman" => self.state == "stopped",
+            "batch" => !matches!(self.state.as_str(), "running" | "starting"),
+            _ => false,
+        }
+    }
+    fn can_stop(&self) -> bool {
+        match self.kind.as_str() {
+            "command" => matches!(self.state.as_str(), "running" | "starting" | "stopping"),
+            "podman" => self.state == "running" || self.state == "starting",
+            "batch" => matches!(self.state.as_str(), "running" | "starting"),
+            _ => false,
+        }
+    }
+}
+
+pub struct Registry {
+    services: Vec<Svc>,
+    index: HashMap<String, usize>,
+    settings: Settings,
+    runtimes: RuntimesStore,
+    podman_available: bool,
+    podman_error: Option<String>,
+    podman_last: u64,
+    podman_fail: u32,
+    podman_pending: Option<Receiver<Result<(Vec<Container>, HashMap<String, podman::ContainerStat>), String>>>,
+    podman_containers: Vec<Container>,
+    podman_stats: HashMap<String, podman::ContainerStat>,
+    last_tick: u64,
+    auto_start_done: bool,
+    config_errors: Vec<ConfigError>,
+}
+
+impl Registry {
+    pub fn new(settings: Settings, runtimes: RuntimesStore) -> Self {
+        Self {
+            services: Vec::new(),
+            index: HashMap::new(),
+            settings,
+            runtimes,
+            podman_available: true,
+            podman_error: None,
+            podman_last: 0,
+            podman_fail: 0,
+            podman_pending: None,
+            podman_stats: HashMap::new(),
+            podman_containers: Vec::new(),
+            last_tick: 0,
+            auto_start_done: false,
+            config_errors: Vec::new(),
+        }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn update_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    pub fn config_errors(&self) -> &[ConfigError] {
+        &self.config_errors
+    }
+
+    pub fn auto_start_done(&self) -> bool {
+        self.auto_start_done
+    }
+
+    pub fn apply_discovery(&mut self, result: &DiscoveryResult) {
+        self.config_errors = result.errors.clone();
+        let mut old: HashMap<String, Svc> = self.services.drain(..).map(|s| (s.id.clone(), s)).collect();
+        self.index.clear();
+        for project in &result.projects {
+            for (order, def) in project.services.iter().enumerate() {
+                let id = id_for(&project.dir, def);
+                let mut svc = match old.remove(&id) {
+                    Some(keep) => keep,
+                    None => self.fresh_svc(id, def, project, order),
+                };
+                svc.project = group_name(&svc.kind, &project.name);
+                svc.project_path = Some(project.dir.to_string_lossy().to_string());
+                svc.name = def.name.clone().unwrap_or_else(|| def.id.clone());
+                svc.def = def.clone();
+                svc.order = order;
+                svc.port = def.port.or(svc.port);
+                svc.url = def.url.clone();
+                svc.subtitle = def.subtitle.clone().unwrap_or_default();
+                self.index.insert(svc.id.clone(), self.services.len());
+                self.services.push(svc);
+            }
+        }
+        let n_svc: usize = result.projects.iter().map(|p| p.services.len()).sum();
+        crate::applog::log(format!(
+            "扫描完成：{} 个项目 / {} 个服务{}",
+            result.projects.len(),
+            n_svc,
+            if result.errors.is_empty() {
+                String::new()
+            } else {
+                format!("，{} 个配置错误", result.errors.len())
+            }
+        ));
+        for e in &result.errors {
+            crate::applog::log(format!("配置错误：{} — {}", e.path, e.message));
+        }
+        self.sync_podman_services();
+        self.claim_runtimes();
+    }
+
+    fn fresh_svc(&self, id: String, def: &ServiceDef, project: &DiscoveredProject, order: usize) -> Svc {
+        Svc {
+            id,
+            kind: def.kind.clone(),
+            name: def.name.clone().unwrap_or_else(|| def.id.clone()),
+            project: group_name(&def.kind, &project.name),
+            project_path: Some(project.dir.to_string_lossy().to_string()),
+            def: def.clone(),
+            order,
+            state: "stopped".into(),
+            owner: "managed".into(),
+            port: def.port,
+            url: def.url.clone(),
+            subtitle: def.subtitle.clone().unwrap_or_default(),
+            status: String::new(),
+            detail: String::new(),
+            since: now_ms(),
+            error_line: None,
+            logs: Arc::new(Mutex::new(LogBuffer::default())),
+            child: None,
+            pid: None,
+            intent_stop: false,
+            ready_seen: Arc::new(AtomicBool::new(false)),
+            started_at: 0,
+            pending_restart: false,
+            blocked: None,
+            last_usage: None,
+            cpu_pct: None,
+            mem_bytes: None,
+        }
+    }
+
+    fn claim_runtimes(&mut self) {
+        let mut stale: Vec<String> = Vec::new();
+        for i in 0..self.services.len() {
+            let id = self.services[i].id.clone();
+            let kind = self.services[i].kind.clone();
+            if kind != "command" || self.services[i].state != "stopped" {
+                continue;
+            }
+            let rec = self.runtimes.get(&id);
+            let Some(rec) = rec else { continue };
+            let declared_port = self.services[i].def.port;
+            let port_ok = match (declared_port, self.services[i].def.port_check.as_deref()) {
+                (Some(_), Some("self")) => true,
+                (Some(p), _) => proc::probe_port(p),
+                (None, _) => true,
+            };
+            if proc::pid_alive(rec.pid) && port_ok {
+                let port = self.services[i].def.port;
+                let svc = &mut self.services[i];
+                svc.state = "running".into();
+                svc.pid = Some(rec.pid);
+                svc.started_at = rec.started_at;
+                svc.since = rec.started_at;
+                svc.detail = format!("pid {} · 上次启动后仍在运行", rec.pid);
+                svc.status = port.filter(|p| proc::probe_port(*p)).map(|p| format!("端口 {p} 监听中")).unwrap_or_default();
+            } else {
+                stale.push(id);
+            }
+        }
+        for id in stale {
+            self.runtimes.remove(&id);
+        }
+    }
+
+    fn find_container(&self, name: &str) -> Option<Container> {
+        self.podman_containers.iter().find(|c| c.name == name).cloned()
+    }
+
+    fn sync_podman_services(&mut self) {
+        let mut updates: Vec<(usize, Option<Container>)> = Vec::new();
+        for (i, svc) in self.services.iter().enumerate() {
+            if svc.kind != "podman" {
+                continue;
+            }
+            let name = svc.def.container.clone().unwrap_or_default();
+            updates.push((i, self.find_container(&name)));
+        }
+        for (i, found) in updates {
+            let name = self.services[i].def.container.clone().unwrap_or_default();
+            let perr = self.podman_error.clone();
+            let svc = &mut self.services[i];
+            match found {
+                Some(c) => {
+                    if svc.state != "stopping" {
+                        svc.state = podman::map_state(&c.state).to_string();
+                        svc.since = now_ms();
+                    }
+                    svc.status = c.status.clone();
+                    svc.port = svc.def.port.or_else(|| first_port(&c.ports));
+                    svc.detail = format!("{} · {}", c.image, if c.ports.is_empty() { "无端口映射".to_string() } else { c.ports.clone() });
+                    svc.error_line = None;
+                }
+                None => {
+                    if let Some(err) = perr {
+                        svc.state = "unavailable".into();
+                        svc.detail = err;
+                    } else {
+                        svc.state = "stopped".into();
+                        svc.status = "无此容器".into();
+                        svc.detail = format!("容器 {name} 不存在");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 采样每个运行中的服务占用的 CPU / 内存（进程树或容器）。
+    fn sample_usage(&mut self) {
+        let now = now_ms();
+        let cores = std::thread::available_parallelism().map(|n| n.get() as f32).unwrap_or(8.0);
+        let stats = self.podman_stats.clone();
+        for svc in self.services.iter_mut() {
+            if svc.kind == "podman" {
+                let name = svc.def.container.clone().unwrap_or_default();
+                match stats.get(&name) {
+                    Some(st) if svc.state == "running" => {
+                        svc.cpu_pct = Some(st.cpu_pct);
+                        svc.mem_bytes = Some(st.mem_bytes);
+                    }
+                    _ => {
+                        svc.cpu_pct = None;
+                        svc.mem_bytes = None;
+                    }
+                }
+                continue;
+            }
+            if svc.kind == "batch" {
+                continue;
+            }
+            let running = svc.state == "running" || svc.state == "starting";
+            let Some(pid) = svc.pid.filter(|p| *p > 0 && running) else {
+                svc.cpu_pct = None;
+                svc.mem_bytes = None;
+                svc.last_usage = None;
+                continue;
+            };
+            match proc::usage(pid) {
+                Some(u) => {
+                    let cur = (u.cpu_ms, now);
+                    svc.cpu_pct = Some(proc::cpu_percent(svc.last_usage, cur, cores));
+                    svc.mem_bytes = Some(u.mem_bytes);
+                    svc.last_usage = Some(cur);
+                }
+                None => {
+                    svc.cpu_pct = None;
+                    svc.mem_bytes = None;
+                    svc.last_usage = None;
+                }
+            }
+        }
+    }
+
+    fn refresh_podman(&mut self) {
+        if !self.settings.podman.enabled || self.podman_pending.is_some() {
+            return;
+        }
+        let cfg = self.settings.podman.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let result = podman::list_containers(&cfg)
+                .map(|list| (list, podman::container_stats(&cfg).unwrap_or_default()));
+            let _ = tx.send(result);
+        });
+        self.podman_pending = Some(rx);
+    }
+
+    fn drain_podman(&mut self) {
+        let Some(rx) = self.podman_pending.take() else { return };
+        match rx.recv_timeout(Duration::from_millis(30)) {
+            Ok(Ok((list, stats))) => {
+                self.podman_available = true;
+                self.podman_error = None;
+                self.podman_fail = 0;
+                self.podman_containers = list;
+                self.podman_stats = stats;
+                self.podman_last = now_ms();
+                self.sync_podman_services();
+            }
+            Ok(Err(err)) => {
+                if self.podman_fail == 0 {
+                    crate::applog::log(format!("podman 不可用：{err}"));
+                }
+                self.podman_fail += 1;
+                self.podman_error = Some(err);
+                if self.podman_fail >= 2 {
+                    self.podman_available = false;
+                }
+                self.podman_last = now_ms();
+                self.sync_podman_services();
+            }
+            Err(_) => self.podman_pending = Some(rx),
+        }
+    }
+
+    fn podman_due(&self, visible: bool) -> bool {
+        if !self.settings.podman.enabled || self.podman_pending.is_some() {
+            return false;
+        }
+        let base = if self.podman_fail >= 2 {
+            PODMAN_BACKOFF_MS
+        } else if visible {
+            PODMAN_VISIBLE_MS
+        } else {
+            PODMAN_HIDDEN_MS
+        };
+        now_ms().saturating_sub(self.podman_last) >= base
+    }
+
+    pub fn tick(&mut self, visible: bool) {
+        self.last_tick = now_ms();
+        if self.podman_due(visible) {
+            self.refresh_podman();
+        }
+        self.drain_podman();
+        self.sample_usage();
+        let mut stale_runtimes: Vec<String> = Vec::new();
+        for i in 0..self.services.len() {
+            let outcome = self.poll_one(i);
+            if outcome.runtime_gone {
+                stale_runtimes.push(self.services[i].id.clone());
+            }
+        }
+        for id in stale_runtimes {
+            self.runtimes.remove(&id);
+        }
+        self.handle_restarts();
+        self.run_auto_start_once();
+    }
+
+    fn poll_one(&mut self, i: usize) -> PollOutcome {
+        let mut out = PollOutcome::default();
+        let total_ports = self.services[i].def.port;
+        let svc = &mut self.services[i];
+        if svc.kind != "command" {
+            return out;
+        }
+        if let Some(child) = svc.child.as_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                let code = status.code().unwrap_or(-1);
+                svc.child = None;
+                svc.pid = None;
+                out.runtime_gone = true;
+                if svc.intent_stop {
+                    svc.state = "stopped".into();
+                    svc.status = "已停止".into();
+                    svc.intent_stop = false;
+                    svc.pending_restart = svc.pending_restart;
+                } else {
+                    let restart = auto_restart_wanted(&self.settings, &svc.id, &svc.def);
+                    svc.error_line = Some(format!("进程退出，代码 {code}"));
+                    if restart {
+                        svc.state = "stopped".into();
+                        svc.pending_restart = true;
+                        svc.status = "挂掉，正在自动重启".into();
+                        svc.detail = format!("进程退出（代码 {code}），正在自动重启…");
+                    } else {
+                        crate::applog::log(format!("{} 进程退出，代码 {code}", svc.name));
+                        svc.state = "error".into();
+                        svc.detail = format!("进程退出，代码 {code}");
+                    }
+                }
+                svc.since = now_ms();
+                return out;
+            }
+        }
+        match svc.state.as_str() {
+            "starting" => {
+                let ready_by_regex = svc.ready_seen.load(Ordering::SeqCst);
+                let ready_by_port = total_ports.map(proc::probe_port).unwrap_or(false);
+                let ready_by_grace = total_ports.is_none()
+                    && svc.def.ready_regex.is_none()
+                    && now_ms().saturating_sub(svc.started_at) > 3_000;
+                if ready_by_regex || ready_by_port || ready_by_grace {
+                    let why = if ready_by_port {
+                        "端口就绪"
+                    } else if ready_by_regex {
+                        "日志命中 readyRegex"
+                    } else {
+                        "宽限期到"
+                    };
+                    crate::applog::log(format!(
+                        "{} 就绪（{why}{}）",
+                        svc.name,
+                        total_ports.map(|p| format!("，端口 {p}")).unwrap_or_default()
+                    ));
+                    svc.state = "running".into();
+                    svc.since = now_ms();
+                    svc.detail = match (svc.pid, total_ports) {
+                        (Some(pid), Some(port)) => format!("pid {pid} · 端口 {port} 监听中"),
+                        (Some(pid), None) => format!("pid {pid}"),
+                        (None, Some(port)) => format!("端口 {port} 监听中"),
+                        _ => String::new(),
+                    };
+                    svc.status = total_ports.map(|p| format!("端口 {p} 监听中")).unwrap_or_default();
+                    svc.error_line = None;
+                } else if now_ms().saturating_sub(svc.started_at) > START_TIMEOUT_MS {
+                    let port = total_ports.map(|p| p.to_string()).unwrap_or_else(|| "—".into());
+                    crate::applog::log(format!("{} 启动超时：端口 {port} 未就绪", svc.name));
+                    svc.state = "error".into();
+                    svc.error_line = Some(format!("启动超时：端口 {port} 未就绪"));
+                    svc.detail = svc.error_line.clone().unwrap_or_default();
+                }
+            }
+            "stopping" => {
+                let alive = svc.pid.map(proc::pid_alive).unwrap_or(false);
+                if !alive {
+                    svc.state = "stopped".into();
+                    svc.since = now_ms();
+                    svc.status = "已停止".into();
+                    svc.detail = String::new();
+                    svc.pid = None;
+                    out.runtime_gone = true;
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn handle_restarts(&mut self) {
+        let mut to_start: Vec<String> = Vec::new();
+        for svc in self.services.iter_mut() {
+            if svc.pending_restart && svc.state == "stopped" {
+                svc.pending_restart = false;
+                to_start.push(svc.id.clone());
+            }
+        }
+        for id in to_start {
+            crate::applog::log(format!("自动重启：{id}"));
+            let _ = self.act(&id, "start");
+        }
+    }
+
+    fn run_auto_start_once(&mut self) {
+        if self.auto_start_done {
+            return;
+        }
+        self.auto_start_done = true;
+        if !self.settings.ui.auto_start_on_launch {
+            return;
+        }
+        let mut wanted: Vec<String> = Vec::new();
+        for svc in self.services.iter() {
+            let on = auto_start_wanted(&self.settings, &svc.id, &svc.def);
+            if !on || svc.state != "stopped" {
+                continue;
+            }
+            let actionable = (svc.kind == "command" && svc.def.cmd.is_some())
+                || (svc.kind == "podman" && svc.def.container.is_some())
+                || svc.kind == "batch";
+            if actionable {
+                wanted.push(svc.id.clone());
+            }
+        }
+        if !wanted.is_empty() {
+            crate::applog::log(format!("自动启动 {} 个服务", wanted.len()));
+        }
+        for (i, id) in wanted.into_iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            crate::applog::log(format!("自动启动：{id}"));
+            let _ = self.act(&id, "start");
+        }
+    }
+
+    pub fn act(&mut self, id: &str, action: &str) -> ActionResult {
+        let Some(&idx) = self.index.get(id) else {
+            if let Some(name) = id.strip_prefix("podman:") {
+                return match podman::container_action(&self.settings.podman, name, action) {
+                    Ok(()) => {
+                        self.podman_last = 0;
+                        self.refresh_podman();
+                        ActionResult::ok()
+                    }
+                    Err(error) => ActionResult { ok: false, error: Some(error) },
+                };
+            }
+            return ActionResult { ok: false, error: Some(format!("没有这个服务：{id}")) };
+        };
+        if self.services[idx].kind == "podman" {
+            let name = self.services[idx].def.container.clone().unwrap_or_default();
+            crate::applog::log(format!("容器 {name}：{action}（podman）"));
+            return match podman::container_action(&self.settings.podman, &name, action) {
+                Ok(()) => {
+                    let svc = &mut self.services[idx];
+                    svc.state = if action == "stop" { "stopping".into() } else { "starting".into() };
+                    svc.since = now_ms();
+                    self.podman_last = 0;
+                    self.refresh_podman();
+                    ActionResult::ok()
+                }
+                Err(error) => ActionResult { ok: false, error: Some(error) },
+            };
+        }
+        if self.services[idx].kind == "batch" {
+            return self.act_batch(idx, action);
+        }
+        match action {
+            "start" => self.start_command(idx),
+            "start-force" => {
+                // 强启的语义就一条：把占用者干掉、等端口真的空出来，再启动。
+                // 之前这里只是「尽力杀一下」然后照样往下走，端口没释放就又被 vite strictPort 撞回
+                // EADDRINUSE，用户看到的还是「强启没用」。
+                let ports: Vec<u16> = self.services[idx]
+                    .blocked
+                    .as_ref()
+                    .map(|(port, _)| *port)
+                    .into_iter()
+                    .chain(self.services[idx].port)
+                    .collect();
+                for port in ports {
+                    if !force_free_port(port) {
+                        let svc = &mut self.services[idx];
+                        svc.state = "blocked".into();
+                        svc.detail = format!("端口 {port} 仍被占用");
+                        return ActionResult {
+                            ok: false,
+                            error: Some(format!("端口 {port} 杀掉占用进程后仍在监听，先手动关掉它再强启")),
+                        };
+                    }
+                }
+                self.services[idx].blocked = None;
+                if let Some(svc) = self.services.get_mut(idx) {
+                    if svc.owner == "external" {
+                        svc.owner = "devdeck".into();
+                        svc.state = "stopped".into();
+                        svc.detail.clear();
+                    }
+                }
+                self.start_command(idx)
+            }
+            "stop" => self.stop_command(idx),
+            "restart" => {
+                let stopped = self.stop_command(idx);
+                if stopped.ok {
+                    if let Some(svc) = self.services.get_mut(idx) {
+                        svc.pending_restart = true;
+                    }
+                }
+                stopped
+            }
+            other => ActionResult { ok: false, error: Some(format!("不认识的动作：{other}")) },
+        }
+    }
+
+    /// 「全量」这类批量行：不跑自己的进程，只是替用户点成员
+    fn act_batch(&mut self, idx: usize, action: &str) -> ActionResult {
+        let members = self.effective_members(&self.services[idx]);
+        if members.is_empty() {
+            return ActionResult { ok: false, error: Some("这个批量服务没配 members".into()) };
+        }
+        let mut errors: Vec<String> = Vec::new();
+        for member in members {
+            let Some(mi) = self.member_idx(idx, &member) else {
+                errors.push(format!("没有成员 {member}"));
+                continue;
+            };
+            let state = self.services[mi].state.clone();
+            let result = match action {
+                "start" => {
+                    if idle_state(&state) {
+                        self.start_command(mi)
+                    } else {
+                        continue;
+                    }
+                }
+                "stop" => {
+                    if matches!(state.as_str(), "running" | "starting" | "stopping") {
+                        self.stop_command(mi)
+                    } else {
+                        continue;
+                    }
+                }
+                "restart" => {
+                    let r = self.stop_command(mi);
+                    if let Some(svc) = self.services.get_mut(mi) {
+                        svc.pending_restart = true;
+                    }
+                    r
+                }
+                other => return ActionResult { ok: false, error: Some(format!("不认识的动作：{other}")) },
+            };
+            if !result.ok {
+                if let Some(e) = result.error {
+                    errors.push(e);
+                }
+            }
+        }
+        self.refresh_batch_state(idx);
+        if errors.is_empty() {
+            ActionResult::ok()
+        } else {
+            ActionResult { ok: false, error: Some(errors.join("；")) }
+        }
+    }
+
+    fn member_idx(&self, batch_idx: usize, member: &str) -> Option<usize> {
+        let project_path = self.services[batch_idx].project_path.clone();
+        self.services.iter().position(|s| {
+            s.def.id == member && s.kind != "batch" && s.project_path == project_path
+        })
+    }
+
+    fn refresh_batch_state(&mut self, idx: usize) {
+        let members = self.effective_members(&self.services[idx]);
+        let mut total = 0;
+        let mut running = 0;
+        let mut starting = 0;
+        let mut errors = 0;
+        for member in &members {
+            let Some(mi) = self.member_idx(idx, member) else { continue };
+            total += 1;
+            match self.services[mi].state.as_str() {
+                "running" => running += 1,
+                "starting" | "stopping" => starting += 1,
+                "error" => errors += 1,
+                _ => {}
+            }
+        }
+        let svc = &mut self.services[idx];
+        svc.state = if starting > 0 {
+            "starting".into()
+        } else if total > 0 && running == total {
+            "running".into()
+        } else if running > 0 {
+            "running".into()
+        } else if errors > 0 {
+            "error".into()
+        } else {
+            "stopped".into()
+        };
+        svc.since = now_ms();
+        svc.detail = format!("{running}/{total} 运行中");
+        svc.status = svc.detail.clone();
+        svc.owner = "devdeck".into();
+    }
+
+    fn start_command(&mut self, idx: usize) -> ActionResult {
+        if self.services[idx].kind != "command" {
+            return ActionResult { ok: false, error: Some("这个服务不支持启动".into()) };
+        }
+        if self.services[idx].owner == "external" {
+            if let Some((port, pids)) = self.services[idx].blocked.clone() {
+                let who = if pids.is_empty() {
+                    "别的进程".to_string()
+                } else {
+                    format!(
+                        "pid {}",
+                        pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、")
+                    )
+                };
+                return ActionResult {
+                    ok: false,
+                    error: Some(format!("端口 {port} 被{who}占着，要不要结束它再启动？")),
+                };
+            }
+            return ActionResult { ok: false, error: Some("这个进程不是 DevDeck 启动的".into()) };
+        }
+        if !idle_state(&self.services[idx].state) {
+            return ActionResult { ok: false, error: Some("已经在运行了".into()) };
+        }
+        // 接入方可以自己在脚本里回收端口（portCheck: "self"），那就别管
+        let self_managed = self.services[idx].def.port_check.as_deref() == Some("self");
+        let port_check = if self_managed { None } else { self.services[idx].def.port };
+        if let Some(port) = port_check {
+            if proc::probe_port(port) {
+                let pids = proc::port_owner_pids(port);
+                let svc = &mut self.services[idx];
+                svc.owner = "external".into();
+                svc.state = "blocked".into();
+                svc.blocked = Some((port, pids.clone()));
+                let who = if pids.is_empty() {
+                    "别的进程".to_string()
+                } else {
+                    format!(
+                        "pid {}",
+                        pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、")
+                    )
+                };
+                svc.detail = format!("端口 {port} 被{who}占用");
+                let name = svc.name.clone();
+                crate::applog::log(format!("启动 {name} 被挡住：端口 {port} 已被{who}占用"));
+                return ActionResult {
+                    ok: false,
+                    error: Some(format!("端口 {port} 被{who}占用，要不要结束它再启动？")),
+                };
+            }
+        }
+        self.services[idx].blocked = None;
+        let cmd = self.services[idx].def.cmd.clone().unwrap_or_default();
+        let cwd = self.services[idx]
+            .def
+            .cwd
+            .clone()
+            .map(PathBuf::from)
+            .or_else(|| self.services[idx].project_path.clone().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let shell = self.services[idx].def.shell.clone().unwrap_or_else(|| "cmd".into());
+        let ready_regex = self.services[idx].def.ready_regex.clone();
+        // portCheck: "self" 的服务自己回收端口，DevDeck 不用端口判断就绪
+        let def_port = if self.services[idx].def.port_check.as_deref() == Some("self") {
+            None
+        } else {
+            self.services[idx].def.port
+        };
+        if !cwd.is_dir() {
+            let msg = format!("工作目录不存在：{}", cwd.to_string_lossy());
+            let svc = &mut self.services[idx];
+            svc.state = "error".into();
+            svc.error_line = Some(msg.clone());
+            svc.detail = msg.clone();
+            return ActionResult { ok: false, error: Some(msg) };
+        }
+
+        let mut command = if shell == "bash" {
+            let mut c = Command::new(bash_path());
+            c.args(["-c", &cmd]);
+            c
+        } else {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/d", "/s", "/c", &cmd]);
+            c
+        };
+        command.current_dir(&cwd);
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        command.env("FORCE_COLOR", "0").env("NO_COLOR", "1");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(proc::CREATE_NO_WINDOW);
+        }
+
+        match command.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                crate::applog::log(format!(
+                    "启动 {}（pid {pid}，{}）→ {}",
+                    self.services[idx].name,
+                    shell,
+                    cmd
+                ));
+                let ready = Arc::new(AtomicBool::new(false));
+                let logs = self.services[idx].logs.clone();
+                attach_readers(&mut child, logs, ready.clone(), ready_regex);
+                let svc = &mut self.services[idx];
+                if let Ok(mut buf) = svc.logs.lock() {
+                    buf.clear();
+                }
+                svc.child = Some(child);
+                svc.pid = Some(pid);
+                svc.ready_seen = ready;
+                svc.state = "starting".into();
+                svc.since = now_ms();
+                svc.started_at = now_ms();
+                svc.owner = "devdeck".into();
+                svc.detail = "正在启动…".into();
+                svc.status = String::new();
+                svc.error_line = None;
+                svc.intent_stop = false;
+                self.runtimes.set(&svc.id, RuntimeRecord { pid, started_at: now_ms(), port: def_port });
+                ActionResult::ok()
+            }
+            Err(e) => {
+                crate::applog::log(format!("启动 {} 失败：{e}", self.services[idx].name));
+                let svc = &mut self.services[idx];
+                svc.state = "error".into();
+                svc.error_line = Some(format!("启动失败：{e}"));
+                svc.detail = format!("启动失败：{e}");
+                ActionResult { ok: false, error: Some(format!("启动失败：{e}")) }
+            }
+        }
+    }
+
+    fn stop_command(&mut self, idx: usize) -> ActionResult {
+        if self.services[idx].kind != "command" {
+            return ActionResult { ok: false, error: Some("这个服务不支持停止".into()) };
+        }
+        if self.services[idx].owner == "external" {
+            return ActionResult { ok: false, error: Some("这个进程不是 DevDeck 启动的，不会去杀它".into()) };
+        }
+        let id = self.services[idx].id.clone();
+        match self.services[idx].pid {
+            Some(pid) if proc::pid_alive(pid) => {
+                {
+                    let svc = &mut self.services[idx];
+                    svc.intent_stop = true;
+                    svc.state = "stopping".into();
+                    svc.since = now_ms();
+                    svc.detail = format!("正在停止 pid {pid}…");
+                    svc.child = None;
+                }
+                proc::kill_tree(pid);
+                crate::applog::log(format!("停止 {}（pid {pid}）", self.services[idx].name));
+                let sweep = should_sweep_port(
+                    self.services[idx].def.port,
+                    self.services[idx].def.port_check.as_deref() == Some("self"),
+                );
+                if let Some(port) = sweep {
+                    if proc::probe_port(port) {
+                        force_free_port(port);
+                    }
+                }
+                self.runtimes.remove(&id);
+                ActionResult::ok()
+            }
+            _ => {
+                let svc = &mut self.services[idx];
+                svc.state = "stopped".into();
+                svc.pid = None;
+                svc.since = now_ms();
+                svc.detail = "本来就没在跑".into();
+                ActionResult::ok()
+            }
+        }
+    }
+
+    pub fn logs(&self, id: &str, n: usize) -> Vec<String> {
+        if let Some(svc) = self.index.get(id).and_then(|i| self.services.get(*i)) {
+            if svc.kind == "command" {
+                return svc.logs.lock().map(|b| b.snapshot(n)).unwrap_or_default();
+            }
+        }
+        if let Some(name) = id.strip_prefix("podman:") {
+            return podman::container_logs(&self.settings.podman, name, n.max(1) as u32)
+                .map(|t| t.lines().map(|s| s.to_string()).collect())
+                .unwrap_or_default();
+        }
+        Vec::new()
+    }
+
+    pub fn stop_all_commands(&mut self) {
+        for svc in self.services.iter_mut() {
+            if svc.kind != "command" {
+                continue;
+            }
+            if matches!(svc.state.as_str(), "running" | "starting") {
+                if let Some(pid) = svc.pid {
+                    proc::kill_tree(pid);
+                }
+                svc.child = None;
+                svc.pid = None;
+                svc.state = "stopped".into();
+            }
+        }
+    }
+
+    fn view(&self, svc: &Svc) -> ServiceView {
+        let batch = svc.kind == "batch";
+        let members = self.effective_members(svc);
+        // 批量行的状态由成员算出来；成员行记下自己的父行，界面据此缩进
+        let mut batch_cpu: Option<f32> = None;
+        let mut batch_mem: Option<u64> = None;
+        let (state, detail, can_start, can_stop) = if batch {
+            let mut total = 0;
+            let mut running = 0;
+            let mut starting = 0;
+            let mut errors = 0;
+            for member in &members {
+                let Some(mi) = self.member_idx_of(svc, member) else { continue };
+                total += 1;
+                let m = &self.services[mi];
+                if let Some(c) = m.cpu_pct {
+                    batch_cpu = Some(batch_cpu.unwrap_or(0.0) + c);
+                }
+                if let Some(b) = m.mem_bytes {
+                    batch_mem = Some(batch_mem.unwrap_or(0) + b);
+                }
+                match m.state.as_str() {
+                    "running" => running += 1,
+                    "starting" | "stopping" => starting += 1,
+                    "error" => errors += 1,
+                    _ => {}
+                }
+            }
+            let state = if starting > 0 {
+                "starting"
+            } else if running > 0 {
+                "running"
+            } else if errors > 0 {
+                "error"
+            } else {
+                "stopped"
+            };
+            (
+                state.to_string(),
+                format!("{running}/{total} 运行中"),
+                running < total || starting > 0,
+                running > 0 || starting > 0,
+            )
+        } else {
+            (svc.state.clone(), svc.detail.clone(), svc.can_start(), svc.can_stop())
+        };
+        ServiceView {
+            id: svc.id.clone(),
+            kind: svc.kind.clone(),
+            name: svc.name.clone(),
+            project: svc.project.clone(),
+            state,
+            owner: svc.owner.clone(),
+            port: svc.port,
+            url: svc.url.clone(),
+            subtitle: svc.subtitle.clone(),
+            status: svc.status.clone(),
+            detail,
+            can_start,
+            can_stop,
+            auto_start: auto_start_wanted(&self.settings, &svc.id, &svc.def),
+            since: svc.since,
+            error_line: svc.error_line.clone(),
+            project_path: svc.project_path.clone(),
+            order: svc.order,
+            batch,
+            members: members.clone(),
+            parent: self.parent_of(svc),
+            auto_restart: auto_restart_wanted(&self.settings, &svc.id, &svc.def),
+            blocked_port: svc.blocked.as_ref().map(|(port, _)| *port),
+            blocked_pid: svc.blocked.as_ref().and_then(|(_, pids)| pids.first().copied()),
+            blocked_pids: svc.blocked.as_ref().map(|(_, pids)| pids.clone()).unwrap_or_default(),
+            cpu_pct: if batch { batch_cpu } else { svc.cpu_pct },
+            mem_bytes: if batch { batch_mem } else { svc.mem_bytes },
+        }
+    }
+
+    /// 批量行的成员：写了 "*" 就是这个项目里所有非批量服务。
+    fn effective_members(&self, batch: &Svc) -> Vec<String> {
+        let raw = batch.def.members.clone().unwrap_or_default();
+        if raw.iter().any(|m| m == "*") {
+            return self
+                .services
+                .iter()
+                .filter(|s| s.kind != "batch" && s.project_path == batch.project_path)
+                .map(|s| s.def.id.clone())
+                .collect();
+        }
+        raw
+    }
+
+    fn member_idx_of(&self, batch: &Svc, member: &str) -> Option<usize> {
+        self.services
+            .iter()
+            .position(|s| s.def.id == member && s.kind != "batch" && s.project_path == batch.project_path)
+    }
+
+    fn parent_of(&self, svc: &Svc) -> Option<String> {
+        if svc.kind == "batch" {
+            return None;
+        }
+        self.services
+            .iter()
+            .find(|b| {
+                b.kind == "batch"
+                    && b.project_path == svc.project_path
+                    && self.effective_members(b).iter().any(|x| x == &svc.def.id)
+            })
+            .map(|b| b.id.clone())
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let mut views: Vec<ServiceView> = self.services.iter().map(|s| self.view(s)).collect();
+        if self.settings.ui.show_undeclared_containers {
+            let declared: HashSet<String> = self
+                .services
+                .iter()
+                .filter(|s| s.kind == "podman")
+                .map(|s| s.def.container.clone().unwrap_or_default())
+                .collect();
+            views.extend(
+                self.podman_containers
+                    .iter()
+                    .filter(|c| !declared.contains(&c.name))
+                    .map(|c| {
+                        let state = podman::map_state(&c.state).to_string();
+                        ServiceView {
+                            id: format!("podman:{}", c.name),
+                            kind: "podman".into(),
+                            name: c.name.clone(),
+                            project: GLOBAL_GROUP.into(),
+                            state: state.clone(),
+                            owner: "podman".into(),
+                            port: first_port(&c.ports),
+                            url: None,
+                            subtitle: format!("{} · 未注册", c.image),
+                            status: c.status.clone(),
+                            detail: c.ports.clone(),
+                            can_start: state == "stopped",
+                            can_stop: state == "running" || state == "starting",
+                            auto_start: false,
+                            since: 0,
+                            error_line: None,
+                            project_path: None,
+                            order: 0,
+                            batch: false,
+                            members: Vec::new(),
+                            parent: None,
+                            auto_restart: false,
+                            blocked_port: None,
+                            blocked_pid: None,
+                            blocked_pids: Vec::new(),
+                            cpu_pct: None,
+                            mem_bytes: None,
+                        }
+                    }),
+            );
+        }
+        let mut order: Vec<String> = Vec::new();
+        for v in &views {
+            if !order.contains(&v.project) {
+                order.push(v.project.clone());
+            }
+        }
+        order.sort_by_key(|name| group_sort_key(name));
+        let groups: Vec<GroupView> = order
+            .into_iter()
+            .map(|name| {
+                let mut items: Vec<ServiceView> = views.iter().filter(|v| v.project == name).cloned().collect();
+                // 批量行排在本组最前，成员紧跟在它后面
+                items.sort_by_key(|v| (if v.parent.is_some() { 1 } else { 0 }, v.order));
+                GroupView {
+                    path: if name == GLOBAL_GROUP {
+                        None
+                    } else {
+                        self.services
+                            .iter()
+                            .find(|s| s.project == name)
+                            .and_then(|s| s.project_path.clone())
+                    },
+                    name,
+                    services: items,
+                }
+            })
+            .collect();
+        Snapshot {
+            groups,
+            podman: PodmanStatus {
+                available: self.podman_available,
+                distro: self.settings.podman.distro.clone(),
+                error: self.podman_error.clone(),
+            },
+            running_count: self.services.iter().filter(|s| s.state == "running").count(),
+            total_count: self.services.len(),
+            last_tick: self.last_tick,
+            config_errors: self.config_errors.clone(),
+            settings: self.settings.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PollOutcome {
+    runtime_gone: bool,
+}
+
+fn attach_readers(child: &mut Child, logs: Arc<Mutex<LogBuffer>>, ready: Arc<AtomicBool>, regex: Option<String>) {
+    if let Some(stdout) = child.stdout.take() {
+        let logs = logs.clone();
+        let ready = ready.clone();
+        let regex = regex.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(r) = regex.as_deref() {
+                    if !ready.load(Ordering::SeqCst) && line.contains(r) {
+                        ready.store(true, Ordering::SeqCst);
+                    }
+                }
+                if let Ok(mut buf) = logs.lock() {
+                    buf.write(&format!("{line}\n"));
+                }
+            }
+        });
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let logs = logs.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut buf) = logs.lock() {
+                    buf.write(&format!("{line}\n"));
+                }
+            }
+        });
+    }
+}
+
+pub fn bash_path() -> String {
+    if let Ok(p) = std::env::var("DEVDECK_BASH") {
+        if Path::new(&p).is_file() {
+            return p;
+        }
+    }
+    for p in [
+        r"D:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ] {
+        if Path::new(p).is_file() {
+            return p.to_string();
+        }
+    }
+    "bash".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(kind: &str) -> ServiceDef {
+        ServiceDef {
+            id: "dev".into(),
+            kind: kind.into(),
+            name: Some("开发".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn container_services_land_in_global_group() {
+        assert_eq!(group_name("podman", "Demo 示例项目"), "全局");
+        assert_eq!(group_name("command", "mtj"), "mtj");
+    }
+
+    #[test]
+    fn global_group_sorts_before_projects() {
+        let mut names = vec!["mtj".to_string(), "全局".to_string(), "are".to_string()];
+        names.sort_by_key(|n| group_sort_key(n));
+        assert_eq!(names, vec!["全局".to_string(), "are".to_string(), "mtj".to_string()]);
+    }
+
+    #[test]
+    fn auto_restart_prefers_user_override() {
+        let mut settings = Settings::default();
+        let mut d = def("command");
+        d.auto_restart = Some(true);
+        assert!(auto_restart_wanted(&settings, "x", &d));
+        settings.auto_restart.insert("x".into(), false);
+        assert!(!auto_restart_wanted(&settings, "x", &d), "用户关掉时以用户为准");
+        assert!(!auto_restart_wanted(&settings, "y", &def("command")), "没配默认不重启");
+    }
+
+    #[test]
+    fn port_check_self_skips_managed_port() {
+        let mut d = def("command");
+        d.port = Some(4321);
+        assert_eq!(d.port_check, None, "默认由 DevDeck 管端口");
+        d.port_check = Some("self".into());
+        assert_eq!(d.port_check.as_deref(), Some("self"));
+    }
+
+    #[test]
+    fn command_ids_embed_project_path() {
+        let id = id_for(Path::new(r"E:\projects\demo"), &def("command"));
+        assert_eq!(id, r"command:E:\projects\demo:dev");
+    }
+
+    #[test]
+    fn podman_ids_are_global_by_container() {
+        let mut d = def("podman");
+        d.container = Some("mysql80".into());
+        assert_eq!(id_for(Path::new(r"E:\projects\a"), &d), "podman:mysql80");
+        assert_eq!(id_for(Path::new(r"E:\projects\b"), &d), "podman:mysql80");
+    }
+
+    #[test]
+    fn parses_first_host_port() {
+        assert_eq!(first_port("3306->3306/tcp"), Some(3306));
+        assert_eq!(first_port("5173->5173/tcp, 8080->8080/tcp"), Some(5173));
+        assert_eq!(first_port("无端口映射"), None);
+    }
+
+    #[test]
+    fn stop_sweeps_only_ports_devdeck_manages() {
+        assert_eq!(should_sweep_port(Some(5182), false), Some(5182), "自己管端口的服务，停下后要清残留");
+        assert_eq!(should_sweep_port(Some(5182), true), None, "接入方自己管端口时不要越俎代庖");
+        assert_eq!(should_sweep_port(None, false), None, "没声明端口的服务没得清");
+    }
+
+    #[test]
+    fn force_free_port_true_when_port_already_free() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(force_free_port(port), "端口本来就空着，强启不该卡住");
+    }
+
+    #[test]
+    fn start_blocks_when_port_listened_on_ipv6_and_reports_owner() {
+        // 回归：vite 只绑 ::1 时，老代码 probe_port(127.0.0.1) 探不到 → 以为端口空着照常启动，
+        // 然后 vite 自己 EADDRINUSE 死掉；start-force 又因为 port_owner_pids 拿不到 pid 杀不掉，
+        // 用户看到的就是「强启没用」。这条测试锁住：能探到 IPv6 监听，也能报出占用者 pid。
+        let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let mut d = def("command");
+        d.port = Some(port);
+        d.cmd = Some("true".into());
+        let dir = std::env::temp_dir().join("devdeck-test-ipv6-blocked");
+        let mut reg = Registry::new(Settings::default(), RuntimesStore::default());
+        reg.apply_discovery(&DiscoveryResult {
+            projects: vec![DiscoveredProject {
+                dir: dir.clone(),
+                file: dir.join("devdeck.json"),
+                name: "testproj".into(),
+                services: vec![d.clone()],
+                mtime_ms: 0,
+            }],
+            errors: vec![],
+        });
+        let id = id_for(&dir, &d);
+        let r = reg.act(&id, "start");
+        assert!(!r.ok, "端口已经有人在监听，不该放行启动");
+        let snap = reg.snapshot();
+        let svc = snap
+            .groups
+            .iter()
+            .flat_map(|g| g.services.iter())
+            .find(|s| s.id == id)
+            .expect("服务应该出现在快照里");
+        assert_eq!(svc.state, "blocked");
+        assert_eq!(svc.blocked_port, Some(port));
+        assert!(
+            svc.blocked_pids.contains(&std::process::id()),
+            "占用者 pid 必须能报出来（本机 netstat 看不到这条监听，要走 PowerShell 兜底），实际 {:?}",
+            svc.blocked_pids
+        );
+    }
+
+    #[test]
+    fn auto_start_prefers_user_setting_over_file() {
+        let mut settings = Settings::default();
+        let mut d = def("command");
+        d.auto_start = Some(true);
+        assert!(auto_start_wanted(&settings, "x", &d));
+        settings.auto_start.insert("x".into(), false);
+        assert!(!auto_start_wanted(&settings, "x", &d));
+    }
+
+    #[test]
+    fn bash_path_prefers_env_override() {
+        std::env::set_var("DEVDECK_BASH", r"C:\Windows\System32\cmd.exe");
+        assert_eq!(bash_path(), r"C:\Windows\System32\cmd.exe");
+        std::env::remove_var("DEVDECK_BASH");
+    }
+}

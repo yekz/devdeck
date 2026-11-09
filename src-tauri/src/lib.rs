@@ -1,0 +1,666 @@
+//! DevDeck：Windows 托盘里的开发服务面板（Tauri 2 版）。
+mod applog;
+mod config;
+mod control;
+mod discovery;
+mod importer;
+mod logs;
+mod model;
+mod podman;
+mod proc;
+mod registry;
+
+use model::*;
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+pub struct AppState {
+    pub reg: Arc<Mutex<registry::Registry>>,
+    pub store: Arc<Mutex<config::ConfigStore>>,
+}
+
+fn snapshot_of(state: &AppState) -> Snapshot {
+    state.reg.lock().map(|r| r.snapshot()).unwrap_or_default_snapshot()
+}
+
+trait DefaultSnapshot {
+    fn unwrap_or_default_snapshot(self) -> Snapshot;
+}
+
+impl DefaultSnapshot for Result<Snapshot, std::sync::PoisonError<std::sync::MutexGuard<'_, registry::Registry>>> {
+    fn unwrap_or_default_snapshot(self) -> Snapshot {
+        match self {
+            Ok(s) => s,
+            Err(_) => Snapshot {
+                groups: Vec::new(),
+                podman: PodmanStatus { available: false, distro: String::new(), error: Some("内部状态锁坏了".into()) },
+                running_count: 0,
+                total_count: 0,
+                last_tick: 0,
+                config_errors: Vec::new(),
+                settings: Settings::default(),
+            },
+        }
+    }
+}
+
+#[tauri::command]
+fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
+    snapshot_of(&state)
+}
+
+#[tauri::command]
+async fn act(app: AppHandle, state: State<'_, AppState>, id: String, action: String) -> Result<ActionResult, String> {
+    let reg = state.reg.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || match reg.lock() {
+        Ok(mut r) => r.act(&id, &action),
+        Err(_) => ActionResult::err("内部状态锁坏了"),
+    })
+    .await
+    .unwrap_or_else(|e| ActionResult::err(e.to_string()));
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    Ok(out)
+}
+
+#[tauri::command]
+async fn get_logs(state: State<'_, AppState>, id: String, lines: usize) -> Result<Vec<String>, String> {
+    let reg = state.reg.clone();
+    let lines = tauri::async_runtime::spawn_blocking(move || reg.lock().map(|r| r.logs(&id, lines)).unwrap_or_default())
+        .await
+        .unwrap_or_default();
+    Ok(lines)
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.store.lock().map(|s| s.get().clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Settings {
+    let next = match state.store.lock() {
+        Ok(mut s) => s.set(settings).clone(),
+        Err(_) => Settings::default(),
+    };
+    if let Ok(mut reg) = state.reg.lock() {
+        reg.update_settings(next.clone());
+    }
+    apply_hotkey(&app, &next.ui.hotkey);
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    next
+}
+
+#[tauri::command]
+fn set_auto_start(app: AppHandle, state: State<'_, AppState>, service_id: String, enabled: bool) -> Settings {
+    let next = match state.store.lock() {
+        Ok(mut s) => {
+            let mut settings = s.get().clone();
+            settings.auto_start.insert(service_id, enabled);
+            s.set(settings).clone()
+        }
+        Err(_) => Settings::default(),
+    };
+    if let Ok(mut reg) = state.reg.lock() {
+        reg.update_settings(next.clone());
+    }
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    next
+}
+
+#[tauri::command]
+fn set_auto_restart(app: AppHandle, state: State<'_, AppState>, service_id: String, enabled: bool) -> Settings {
+    let next = match state.store.lock() {
+        Ok(mut s) => {
+            let mut settings = s.get().clone();
+            settings.auto_restart.insert(service_id, enabled);
+            s.set(settings).clone()
+        }
+        Err(_) => Settings::default(),
+    };
+    if let Ok(mut reg) = state.reg.lock() {
+        reg.update_settings(next.clone());
+    }
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    next
+}
+
+#[tauri::command]
+async fn refresh(app: AppHandle, state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let store = state.store.clone();
+    let reg = state.reg.clone();
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        let roots: Vec<std::path::PathBuf> = store
+            .lock()
+            .map(|s| s.get().scan_roots.iter().map(std::path::PathBuf::from).collect())
+            .unwrap_or_default();
+        let depth = store.lock().map(|s| s.get().scan_depth).unwrap_or(2);
+        let found = discovery::scan_for_projects(&roots, depth);
+        if let Ok(mut r) = reg.lock() {
+            r.apply_discovery(&found);
+            return r.snapshot();
+        }
+        Snapshot::default()
+    })
+    .await
+    .unwrap_or_default();
+    let _ = app.emit("devdeck:snapshot", snap.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn add_scan_root(app: AppHandle, state: State<'_, AppState>, dir: String) -> Settings {
+    let next = match state.store.lock() {
+        Ok(mut s) => {
+            let mut settings = s.get().clone();
+            if !settings.scan_roots.iter().any(|r| r.eq_ignore_ascii_case(&dir)) {
+                settings.scan_roots.push(dir);
+            }
+            s.set(settings).clone()
+        }
+        Err(_) => Settings::default(),
+    };
+    if let Ok(mut reg) = state.reg.lock() {
+        reg.update_settings(next.clone());
+    }
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    next
+}
+
+#[tauri::command]
+fn remove_scan_root(app: AppHandle, state: State<'_, AppState>, dir: String) -> Settings {
+    let next = match state.store.lock() {
+        Ok(mut s) => {
+            let mut settings = s.get().clone();
+            settings.scan_roots.retain(|r| !r.eq_ignore_ascii_case(&dir));
+            s.set(settings).clone()
+        }
+        Err(_) => Settings::default(),
+    };
+    if let Ok(mut reg) = state.reg.lock() {
+        reg.update_settings(next.clone());
+    }
+    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
+    next
+}
+
+#[tauri::command]
+async fn pick_directory(app: AppHandle) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog().file().pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(300))
+        .ok()
+        .flatten()
+        .map(|p| p.to_string())
+}
+
+#[tauri::command]
+async fn import_project_dir(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<ImportResult, String> {
+    let path = std::path::PathBuf::from(&dir);
+    let result = importer::import_project(&path);
+    if result.ok {
+        let _ = add_scan_root(app.clone(), state, dir);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn open_service(app: AppHandle, state: State<'_, AppState>, id: String) {
+    let url = state
+        .reg
+        .lock()
+        .ok()
+        .and_then(|r| r.snapshot().groups.iter().flat_map(|g| g.services.clone()).find(|s| s.id == id))
+        .and_then(|s| s.url);
+    match url {
+        Some(u) => {
+            let _ = app.opener().open_url(u, None::<&str>);
+        }
+        None => {
+            if let Ok(r) = state.reg.lock() {
+                if let Some(svc) = r.snapshot().groups.iter().flat_map(|g| g.services.clone()).find(|s| s.id == id) {
+                    if let Some(path) = svc.project_path {
+                        let _ = app.opener().open_path(path, None::<&str>);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn open_path(app: AppHandle, path: String) {
+    let _ = app.opener().open_path(path, None::<&str>);
+}
+
+#[tauri::command]
+fn open_url(app: AppHandle, url: String) {
+    let _ = app.opener().open_url(url, None::<&str>);
+}
+
+/// 面板宽度：窄 400（列表）、宽 724（右侧日志）。
+#[tauri::command]
+/// 选中服务时如果窗口太窄，就自动加宽到能并排放下日志（用户之后可以自己拖）
+fn set_wide(window: tauri::WebviewWindow, wide: bool) {
+    if !wide {
+        return;
+    }
+    let Ok(size) = window.outer_size() else { return };
+    let Ok(scale) = window.scale_factor() else { return };
+    let logical_w = size.width as f64 / scale;
+    if logical_w >= 820.0 {
+        return;
+    }
+    let height = size.height as f64 / scale;
+    let _ = window.set_size(tauri::LogicalSize::new(860.0, height.max(560.0)));
+}
+
+#[tauri::command]
+fn hide_panel(window: tauri::Window) {
+    let _ = window.hide();
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+static PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
+struct WindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+fn window_state_file() -> std::path::PathBuf {
+    config::user_data_dir().join("window.json")
+}
+
+/// 上次关窗口时的位置和大小；没有或坏掉就返回 None。
+fn load_window_state() -> Option<WindowState> {
+    let text = std::fs::read_to_string(window_state_file()).ok()?;
+    serde_json::from_str::<WindowState>(&text).ok()
+}
+
+fn store_window_state(window: &tauri::Window) {
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    if size.width < 200 || size.height < 200 {
+        return;
+    }
+    let state = WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height };
+    if let Ok(text) = serde_json::to_string(&state) {
+        let _ = std::fs::write(window_state_file(), text);
+    }
+}
+
+/// 有记录就按记录摆回去（并夹进当前屏幕范围内），返回是否用上了记录。
+fn restore_window_state(window: &tauri::WebviewWindow) -> bool {
+    let Some(state) = load_window_state() else {
+        return false;
+    };
+    let monitor = window.current_monitor().ok().flatten();
+    let (sw, sh) = match monitor.as_ref() {
+        Some(m) => (m.size().width as i32, m.size().height as i32),
+        None => (1920, 1080),
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let min_w = (720.0 * scale) as u32;
+    let w = state.width.min(sw as u32).max(min_w).min(sw as u32);
+    let h = state.height.min(sh as u32).max(240);
+    let x = state.x.clamp(0, (sw - w as i32).max(0));
+    let y = state.y.clamp(0, (sh - h as i32).max(0));
+    let _ = window.set_size(tauri::PhysicalSize::new(w, h));
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    true
+}
+
+fn place_panel(window: &tauri::WebviewWindow, anchor: Option<tauri::PhysicalPosition<f64>>) {
+    if PLACED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        // 用户已经挪过窗口，不再抢位置
+        return;
+    }
+    let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(400, 620));
+    let monitor = window.current_monitor().ok().flatten();
+    let (screen_w, screen_h, scale) = match monitor.as_ref() {
+        Some(m) => (m.size().width as f64, m.size().height as f64, m.scale_factor()),
+        None => (1920.0, 1080.0, 1.0),
+    };
+    let (ax, ay) = match anchor {
+        Some(p) => (p.x, p.y),
+        None => (screen_w - 200.0 * scale, screen_h - 40.0 * scale),
+    };
+    let w = size.width as f64;
+    let h = size.height as f64;
+    let mut x = ax - w / 2.0;
+    let mut y = ay - h - 8.0;
+    x = x.max(8.0).min(screen_w - w - 8.0);
+    if y < 8.0 {
+        y = 8.0;
+    }
+    let _ = window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+/// 注册（或重注册）全局快捷键；传空串表示关掉
+fn apply_hotkey(app: &AppHandle, spec: &str) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return;
+    }
+    let outcome = match spec.parse::<tauri_plugin_global_shortcut::Shortcut>() {
+        Ok(sc) => match gs.register(sc) {
+            Ok(_) => format!("ok {spec}"),
+            Err(e) => format!("注册失败 {spec}：{e}"),
+        },
+        Err(e) => format!("无法解析 {spec}：{e}"),
+    };
+    // 写一行记录，方便排查快捷键没生效
+    let _ = std::fs::write(config::user_data_dir().join("hotkey.log"), format!("{}\n", outcome));
+    applog::log(if outcome.starts_with("ok ") {
+        format!("全局快捷键已注册：{}", outcome[3..].to_string())
+    } else {
+        format!("全局快捷键没生效：{outcome}")
+    });
+    eprintln!("[devdeck] 全局快捷键 {outcome}");
+}
+
+fn toggle_panel(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("panel") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        } else {
+            place_panel(&win, None);
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = win.emit("devdeck:view", serde_json::json!({"view": "panel"}));
+        }
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "打开面板", true, None::<&str>)?;
+    let refresh = MenuItem::with_id(app, "refresh", "刷新项目", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 DevDeck", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &refresh, &settings, &sep, &quit])?;
+
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
+        .unwrap_or_else(|_| tauri::image::Image::new_owned(vec![0, 0, 0, 255], 1, 1));
+
+    TrayIconBuilder::with_id("devdeck")
+        .icon(icon)
+        .tooltip("DevDeck · 开发服务面板")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => toggle_panel(app),
+            "refresh" => {
+                let _ = app.emit("devdeck:refresh", ());
+            }
+            "settings" => {
+                if let Some(win) = app.get_webview_window("panel") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    let _ = win.emit("devdeck:view", serde_json::json!({"view": "settings"}));
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("panel") {
+                    if win.is_visible().unwrap_or(false) {
+                        let _ = win.hide();
+                    } else {
+                        place_panel(&win, Some(position));
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                        let _ = win.emit("devdeck:view", serde_json::json!({"view": "panel"}));
+                    }
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn spawn_ticker(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let state = app.state::<AppState>();
+        let reg = state.reg.clone();
+        let visible = app
+            .get_webview_window("panel")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        let snap = match reg.lock() {
+            Ok(mut r) => {
+                r.tick(visible);
+                r.snapshot()
+            }
+            Err(_) => continue,
+        };
+        if visible {
+            let _ = app.emit("devdeck:snapshot", snap.clone());
+        }
+        let tip = format!("DevDeck · {}/{} 运行中", snap.running_count, snap.total_count);
+        if let Some(tray) = app.tray_by_id("devdeck") {
+            let _ = tray.set_tooltip(Some(&tip));
+            let has_error = snap.groups.iter().flat_map(|g| &g.services).any(|s| s.state == "error");
+            let icon_bytes: &[u8] = if has_error {
+                include_bytes!("../icons/tray-alert.png")
+            } else {
+                include_bytes!("../icons/tray.png")
+            };
+            if let Ok(img) = tauri::image::Image::from_bytes(icon_bytes) {
+                let _ = tray.set_icon(Some(img));
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn get_app_log(n: Option<usize>) -> Vec<applog::AppLogLine> {
+    applog::tail(n.unwrap_or(300))
+}
+
+#[tauri::command]
+fn clear_app_log() {
+    applog::clear();
+}
+
+pub fn run() {
+    applog::log(format!("DevDeck {} 启动", env!("CARGO_PKG_VERSION")));
+    std::panic::set_hook(Box::new(|info| {
+        applog::log(format!("内部错误：{info}"));
+        eprintln!("DevDeck panic: {info}");
+    }));
+    let store = config::ConfigStore::load();
+    let settings = store.get().clone();
+    let runtimes = config::RuntimesStore::load();
+    let reg = Arc::new(Mutex::new(registry::Registry::new(settings, runtimes)));
+    let store = Arc::new(Mutex::new(store));
+
+    let app_state = AppState { reg: reg.clone(), store: store.clone() };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(win) = app.get_webview_window("panel") {
+                place_panel(&win, None);
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::Builder::new().args(["--hidden"]).build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        toggle_panel(app);
+                    }
+                })
+                .build(),
+        )
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            act,
+            get_logs,
+            get_settings,
+            set_settings,
+            set_auto_start,
+            set_auto_restart,
+            refresh,
+            add_scan_root,
+            remove_scan_root,
+            pick_directory,
+            import_project_dir,
+            open_service,
+            open_path,
+            open_url,
+            set_wide,
+            hide_panel,
+            quit_app,
+            get_app_log,
+            clear_app_log
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            build_tray(&handle)?;
+            if let Some(win) = handle.get_webview_window("panel") {
+                if restore_window_state(&win) {
+                    PLACED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let inner = win.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
+                let outer = win.outer_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
+                let _ = std::fs::write(
+                    config::user_data_dir().join("window.log"),
+                    format!("scale={scale} inner={inner:?} outer={outer:?}\n"),
+                );
+            }
+            let hotkey = store.lock().map(|s| s.get().ui.hotkey.clone()).unwrap_or_default();
+            apply_hotkey(&handle, &hotkey);
+
+            // 启动时先扫一遍项目
+            {
+                let reg = reg.clone();
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    let (roots, depth) = match store.lock() {
+                        Ok(s) => (s.get().scan_roots.clone(), s.get().scan_depth),
+                        Err(_) => (Vec::new(), 2),
+                    };
+                    let roots: Vec<std::path::PathBuf> = roots.into_iter().map(std::path::PathBuf::from).collect();
+                    let found = discovery::scan_for_projects(&roots, depth);
+                    if let Ok(mut r) = reg.lock() {
+                        r.apply_discovery(&found);
+                    }
+                });
+            }
+
+            // 控制 API（给 MCP 用）
+            {
+                let reg = reg.clone();
+                let store = store.clone();
+                let reg_snap = reg.clone();
+                let reg_act = reg.clone();
+                let reg_logs = reg.clone();
+                let store_get = store.clone();
+                let store_set = store.clone();
+                let app_for_open = handle.clone();
+                let app_for_quit = handle.clone();
+                let app_for_refresh = handle.clone();
+                let handles = control::Handles {
+                    snapshot: Arc::new(move || reg_snap.lock().map(|r| r.snapshot()).unwrap_or_else(|_| Snapshot::default())),
+                    act: Arc::new(move |id, action| reg_act.lock().map(|mut r| r.act(id, action)).unwrap_or_else(|_| ActionResult::err("锁坏了"))),
+                    logs: Arc::new(move |id, n| reg_logs.lock().map(|r| r.logs(id, n)).unwrap_or_default()),
+                    settings: Arc::new(move || store_get.lock().map(|s| s.get().clone()).unwrap_or_default()),
+                    set_settings: Arc::new(move |next| {
+                        let saved = store_set.lock().map(|mut s| s.set(next).clone()).unwrap_or_default();
+                        if let Ok(mut r) = reg.lock() {
+                            r.update_settings(saved.clone());
+                        }
+                        saved
+                    }),
+                    refresh: Arc::new(move || {
+                        let _ = app_for_refresh.emit("devdeck:refresh", ());
+                    }),
+                    open: Arc::new(move |id, view| {
+                        if let Some(win) = app_for_open.get_webview_window("panel") {
+                            place_panel(&win, None);
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                            let _ = win.emit("devdeck:view", serde_json::json!({"view": view.unwrap_or("panel".into()), "id": id}));
+                        }
+                    }),
+                    quit: Arc::new(move || app_for_quit.exit(0)),
+                };
+                match control::start(handles) {
+                    Ok(file) => applog::log(format!("控制 API 已就绪：127.0.0.1:{}", file.port)),
+                    Err(e) => {
+                        applog::log(format!("控制 API 起不来：{e}"));
+                        eprintln!("控制 API 起不来：{e}");
+                    }
+                }
+            }
+
+            // 首次运行弹面板
+            let first_run = !config::user_data_dir().join("installed.marker").exists();
+            let hidden = std::env::args().any(|a| a == "--hidden");
+            if first_run && !hidden {
+                if let Some(win) = handle.get_webview_window("panel") {
+                    place_panel(&win, None);
+                    let _ = win.show();
+                }
+            }
+            let _ = std::fs::write(config::user_data_dir().join("installed.marker"), b"1");
+
+            spawn_ticker(handle.clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            // 这是一扇普通桌面窗口，失焦不该消失
+            if let WindowEvent::Focused(false) = event {
+                let _ = window;
+            }
+            // 记住用户最后摆的位置和大小（拖动时抽屉式保存，节流 300ms）
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+                let now = std::time::Instant::now();
+                let mut due = false;
+                if let Ok(mut last) = LAST.lock() {
+                    if last.map(|t| now.duration_since(t).as_millis() >= 300).unwrap_or(true) {
+                        *last = Some(now);
+                        due = true;
+                    }
+                }
+                if due {
+                    store_window_state(window);
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("DevDeck 起不来");
+}

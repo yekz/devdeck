@@ -8,3 +8,10 @@ release/
 
 .scratch/
 tmp/
+
+# 构建产物：别进仓库（之前误提交过，见 git log）
+src-tauri/target/
+src-tauri/gen/
+release-noasar/
+release-tauri/
+*.exe

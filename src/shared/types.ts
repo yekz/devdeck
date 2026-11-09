@@ -1,6 +1,6 @@
 /** DevDeck 共享类型：main 与 renderer 的唯一真相。 */
 
-export type ServiceKind = 'command' | 'port' | 'podman' | 'service';
+export type ServiceKind = 'command' | 'port' | 'podman' | 'service' | 'batch';
 
 export type ServiceState =
   | 'running'
@@ -8,9 +8,12 @@ export type ServiceState =
   | 'starting'
   | 'stopping'
   | 'error'
-  | 'unavailable';
+  | 'unavailable'
+  /** 端口被别的进程占着：没在为我们服务，但可以直接强启。 */
+  | 'blocked';
 
-export type ServiceAction = 'start' | 'stop' | 'restart';
+/** start-force：端口被占时，先结束占用进程再启动。 */
+export type ServiceAction = 'start' | 'stop' | 'restart' | 'start-force';
 
 /** 谁在跑：app=由本应用启动（可停止），external=端口被别的进程占着（只读）。 */
 export type Owner = 'app' | 'external' | 'none';
@@ -19,7 +22,7 @@ export interface ServiceView {
   id: string;
   kind: ServiceKind;
   name: string;
-  /** 分组名：项目目录名 / 项目配置里的 project / Podman（未注册）。 */
+  /** 分组名：容器类服务统一进「全局」，其余按项目名。 */
   project: string;
   state: ServiceState;
   owner: Owner;
@@ -34,6 +37,23 @@ export interface ServiceView {
   canStop: boolean;
   /** 启动 DevDeck 时是否自动拉起（用户设置优先于项目配置）。 */
   autoStart: boolean;
+  /** 挂掉后是否自动重启（用户设置优先于项目配置）。 */
+  autoRestart: boolean;
+  /** 批量行（type:"batch"）：一次替用户点它 members 里的全部成员。 */
+  batch: boolean;
+  /** 批量行包含的成员服务 id。 */
+  members: string[];
+  /** 成员行指向它所属的批量行；界面据此缩进。 */
+  parent?: string | null;
+  /** 端口被外部进程占用时的端口与 pid（点击启动会提示是否结束它）。 */
+  blockedPort?: number;
+  blockedPid?: number;
+  /** 占用这个端口的全部进程。 */
+  blockedPids?: number[];
+  /** 实时占用：CPU 百分比（整棵进程树 / 容器）。 */
+  cpuPct?: number;
+  /** 实时占用：内存字节数。 */
+  memBytes?: number;
   since: number;
   errorLine?: string;
   projectPath?: string;
@@ -82,6 +102,8 @@ export interface UiSettings {
   errorIcon: boolean;
   /** 启动 DevDeck 时，是否拉起标记了自动启动的服务（总开关）。 */
   autoStartOnLaunch: boolean;
+  /** 打开/收起面板的全局快捷键，如 "Alt+Shift+D"；空字符串表示不启用。 */
+  hotkey: string;
 }
 
 export interface Settings {
@@ -91,6 +113,8 @@ export interface Settings {
   ui: UiSettings;
   /** 每个服务的自动启动开关（用户在面板里改的，覆盖 devdeck.json 的值）。 */
   autoStart: Record<string, boolean>;
+  /** 每个服务的挂掉自动重启开关（用户改的，覆盖 devdeck.json 的值）。 */
+  autoRestart: Record<string, boolean>;
 }
 
 export interface ActionResult {
@@ -108,10 +132,17 @@ export interface ImportResult {
 export interface LogChunk {
   serviceId: string;
   lines: string[];
-  state: ServiceState;
+  state?: ServiceState;
+}
+
+export interface AppLogLine {
+  at: number;
+  text: string;
 }
 
 export interface DevdeckApi {
+  appLog(lines?: number): Promise<AppLogLine[]>;
+  clearAppLog(): Promise<void>;
   snapshot(): Promise<Snapshot>;
   onSnapshot(cb: (s: Snapshot) => void): () => void;
   act(serviceId: string, action: ServiceAction): Promise<ActionResult>;
@@ -127,6 +158,7 @@ export interface DevdeckApi {
   getSettings(): Promise<Settings>;
   setSettings(patch: DeepPartial<Settings>): Promise<Settings>;
   setAutoStart(serviceId: string, enabled: boolean): Promise<Settings>;
+  setAutoRestart(serviceId: string, enabled: boolean): Promise<Settings>;
   refresh(): Promise<Snapshot>;
   theme(): Promise<'light' | 'dark'>;
   onTheme(cb: (theme: 'light' | 'dark') => void): () => void;

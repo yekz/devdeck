@@ -1,0 +1,269 @@
+//! 与前端共享的数据结构（字段名与 TypeScript 版完全一致，camelCase 序列化）。
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceView {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub project: String,
+    pub state: String,
+    pub owner: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub subtitle: String,
+    pub status: String,
+    pub detail: String,
+    pub can_start: bool,
+    pub can_stop: bool,
+    pub auto_start: bool,
+    pub since: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_line: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+    pub order: usize,
+    /// 「全量」这种批量快捷方式
+    #[serde(default)]
+    pub batch: bool,
+    /// 批量行下面的成员服务 id（缩进显示用）
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// 挂掉是否自动重启（界面显示「重」）
+    #[serde(default)]
+    pub auto_restart: bool,
+    /// 如果这一行是某个批量行的成员，这里放批量行的 id
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// 启动时发现端口被别的进程占着：端口号与占用者 pid（界面据此问要不要杀掉）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_pid: Option<u32>,
+    /// 占用这个端口的全部进程
+    #[serde(default)]
+    pub blocked_pids: Vec<u32>,
+    /// 实时 CPU 占用（整棵进程树 / 容器），百分比
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f32>,
+    /// 实时内存占用（字节）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupView {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub services: Vec<ServiceView>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PodmanStatus {
+    pub available: bool,
+    pub distro: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigError {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub groups: Vec<GroupView>,
+    pub podman: PodmanStatus,
+    pub running_count: usize,
+    pub total_count: usize,
+    pub last_tick: u64,
+    pub config_errors: Vec<ConfigError>,
+    pub settings: Settings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PodmanSettings {
+    pub enabled: bool,
+    pub distro: String,
+    pub rootful: bool,
+}
+
+impl Default for PodmanSettings {
+    fn default() -> Self {
+        Self { enabled: true, distro: "Ubuntu".into(), rootful: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiSettings {
+    pub launch_at_login: bool,
+    pub stop_commands_on_quit: bool,
+    pub show_undeclared_containers: bool,
+    pub error_icon: bool,
+    pub auto_start_on_launch: bool,
+    /// 打开/收起面板的全局快捷键，空字符串表示不启用
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+}
+
+fn default_hotkey() -> String {
+    "Alt+Shift+D".to_string()
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            launch_at_login: false,
+            stop_commands_on_quit: false,
+            show_undeclared_containers: true,
+            error_icon: true,
+            auto_start_on_launch: true,
+            hotkey: default_hotkey(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub scan_roots: Vec<String>,
+    pub scan_depth: u32,
+    pub podman: PodmanSettings,
+    pub ui: UiSettings,
+    pub auto_start: HashMap<String, bool>,
+    /// 挂掉自动重启的用户覆盖值（按服务 id）
+    pub auto_restart: HashMap<String, bool>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let mut roots = Vec::new();
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let base = std::path::PathBuf::from(home).join("projects");
+            if base.is_dir() {
+                roots.push(base.to_string_lossy().to_string());
+            }
+        }
+        for cand in ["E:\\projects", "D:\\projects", "C:\\projects"] {
+            if std::path::Path::new(cand).is_dir() && !roots.iter().any(|r| r.eq_ignore_ascii_case(cand)) {
+                roots.push(cand.to_string());
+            }
+        }
+        Self {
+            scan_roots: roots,
+            scan_depth: 2,
+            podman: PodmanSettings::default(),
+            ui: UiSettings::default(),
+            auto_start: HashMap::new(),
+            auto_restart: HashMap::new(),
+        }
+    }
+}
+
+/// devdeck.json 里的一个服务声明。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServiceDef {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: Option<String>,
+    pub cmd: Option<String>,
+    pub cwd: Option<String>,
+    pub port: Option<u16>,
+    pub url: Option<String>,
+    pub ready_regex: Option<String>,
+    pub container: Option<String>,
+    pub subtitle: Option<String>,
+    pub shell: Option<String>,
+    pub auto_start: Option<bool>,
+    /// type = "batch" 时，要一起启停的成员 id
+    #[serde(default)]
+    pub members: Option<Vec<String>>,
+    /// "devdeck"（默认）：DevDeck 检查端口占用并拦下；"self"：接入方脚本自己回收端口，DevDeck 不管
+    #[serde(default)]
+    pub port_check: Option<String>,
+    /// 进程意外挂掉时是否自动重启
+    #[serde(default)]
+    pub auto_restart: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DevdeckFile {
+    pub version: Option<u32>,
+    pub project: Option<String>,
+    pub services: Vec<ServiceDef>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Project {
+    pub dir: String,
+    pub file: String,
+    pub name: String,
+    pub services: Vec<ServiceDef>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ActionResult {
+    pub fn ok() -> Self {
+        Self { ok: true, error: None }
+    }
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self { ok: false, error: Some(msg.into()) }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub services: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogChunk {
+    pub service_id: String,
+    pub lines: Vec<String>,
+    pub state: String,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot {
+            groups: Vec::new(),
+            podman: PodmanStatus::default(),
+            running_count: 0,
+            total_count: 0,
+            last_tick: 0,
+            config_errors: Vec::new(),
+            settings: Settings::default(),
+        }
+    }
+}

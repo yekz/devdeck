@@ -1,0 +1,152 @@
+//! 落盘：%APPDATA%\DevDeck\{config.json,runtimes.json,control.json}，全部原子写。
+use crate::model::Settings;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub fn user_data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("DevDeck");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    let text = serde_json::to_string_pretty(value).unwrap_or_default();
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.flush()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    path: PathBuf,
+    settings: Settings,
+}
+
+impl ConfigStore {
+    pub fn load() -> Self {
+        let path = user_data_dir().join("config.json");
+        let settings: Settings = read_json(&path).unwrap_or_default();
+        Self { path, settings }
+    }
+
+    pub fn get(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn set(&mut self, next: Settings) -> &Settings {
+        self.settings = next;
+        let _ = write_json(&self.path, &self.settings);
+        &self.settings
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeRecord {
+    pub pid: u32,
+    pub started_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RuntimesStore {
+    path: PathBuf,
+    map: HashMap<String, RuntimeRecord>,
+}
+
+impl RuntimesStore {
+    pub fn load() -> Self {
+        let path = user_data_dir().join("runtimes.json");
+        let map: HashMap<String, RuntimeRecord> = read_json(&path).unwrap_or_default();
+        Self { path, map }
+    }
+
+    pub fn get(&self, id: &str) -> Option<RuntimeRecord> {
+        self.map.get(id).cloned()
+    }
+
+    pub fn set(&mut self, id: &str, rec: RuntimeRecord) {
+        self.map.insert(id.to_string(), rec);
+        let _ = write_json(&self.path, &self.map);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        if self.map.remove(id).is_some() {
+            let _ = write_json(&self.path, &self.map);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("devdeck-{tag}-{n}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let dir = temp_dir("json");
+        let file = dir.join("sub").join("config.json");
+        let mut settings = Settings::default();
+        settings.scan_depth = 3;
+        write_json(&file, &settings).unwrap();
+        let back: Settings = read_json(&file).unwrap();
+        assert_eq!(back.scan_depth, 3);
+        assert_eq!(back.podman.distro, "Ubuntu");
+        assert!(!file.with_extension("tmp").exists());
+    }
+
+    #[test]
+    fn missing_file_reads_none() {
+        let dir = temp_dir("missing");
+        let got: Option<Settings> = read_json(&dir.join("nope.json"));
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn runtime_record_uses_camel_case() {
+        let rec = RuntimeRecord { pid: 42, started_at: 7, port: Some(5173) };
+        let text = serde_json::to_string(&rec).unwrap();
+        assert!(text.contains("\"startedAt\":7"), "{text}");
+        assert!(text.contains("\"port\":5173"), "{text}");
+        let back: RuntimeRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.pid, 42);
+    }
+
+    #[test]
+    fn defaults_are_sane() {
+        let s = Settings::default();
+        assert_eq!(s.scan_depth, 2);
+        assert!(s.podman.enabled);
+        assert!(s.podman.rootful);
+        assert!(s.ui.auto_start_on_launch);
+        assert!(!s.ui.launch_at_login);
+    }
+}

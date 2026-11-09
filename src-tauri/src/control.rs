@@ -1,0 +1,242 @@
+//! 本机控制 API：给 MCP / skill / 别的脚本用的 HTTP 接口（127.0.0.1 + token）。
+use crate::config::user_data_dir;
+use crate::model::*;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tiny_http::{Header, Method, Request, Response, Server};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone)]
+pub struct Handles {
+    pub snapshot: Arc<dyn Fn() -> Snapshot + Send + Sync>,
+    pub act: Arc<dyn Fn(&str, &str) -> ActionResult + Send + Sync>,
+    pub logs: Arc<dyn Fn(&str, usize) -> Vec<String> + Send + Sync>,
+    pub settings: Arc<dyn Fn() -> Settings + Send + Sync>,
+    pub set_settings: Arc<dyn Fn(Settings) -> Settings + Send + Sync>,
+    pub refresh: Arc<dyn Fn() + Send + Sync>,
+    pub open: Arc<dyn Fn(Option<String>, Option<String>) + Send + Sync>,
+    pub quit: Arc<dyn Fn() + Send + Sync>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlFile {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+    pub version: String,
+    pub started_at: u64,
+}
+
+pub fn new_token() -> String {
+    let mut rng = rand::thread_rng();
+    (0..48).map(|_| format!("{:x}", rng.gen_range(0u8..16))).collect()
+}
+
+pub fn split_query(url: &str) -> (String, HashMap<String, String>) {
+    let mut params = HashMap::new();
+    let (path, query) = match url.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (url.to_string(), String::new()),
+    };
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        params.insert(k.to_string(), percent_decode(v));
+    }
+    (path, params)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn token_ok(headers: &[Header], query: &HashMap<String, String>, expected: &str) -> bool {
+    if let Some(t) = query.get("token") {
+        if t == expected {
+            return true;
+        }
+    }
+    headers
+        .iter()
+        .any(|h| h.field.equiv("x-devdeck-token") && h.value.as_str() == expected)
+}
+
+fn json_header() -> Header {
+    Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).unwrap()
+}
+
+pub fn start(handles: Handles) -> std::io::Result<ControlFile> {
+    let server = Server::http("127.0.0.1:0").map_err(|e| std::io::Error::new(std::io::ErrorKind::AddrInUse, e.to_string()))?;
+    let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    let token = new_token();
+    let file = ControlFile {
+        port,
+        token: token.clone(),
+        pid: std::process::id(),
+        version: VERSION.to_string(),
+        started_at: crate::registry::now_ms(),
+    };
+    let _ = crate::config::write_json(&user_data_dir().join("control.json"), &file);
+
+    std::thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let expected = token.clone();
+            let handles = handles.clone();
+            std::thread::spawn(move || handle_one(request, expected, handles));
+        }
+    });
+    Ok(file)
+}
+
+fn respond(request: Request, code: u16, body: Value) {
+    let text = body.to_string();
+    let _ = request.respond(Response::from_string(text).with_status_code(code).with_header(json_header()));
+}
+
+fn handle_one(mut request: Request, token: String, handles: Handles) {
+    let url = request.url().to_string();
+    let (path, params) = split_query(&url);
+    if !token_ok(request.headers(), &params, &token) {
+        respond(request, 401, json!({"ok": false, "error": "token 不对"}));
+        return;
+    }
+    let method = request.method().clone();
+    let mut body = String::new();
+    if method == Method::Post {
+        let _ = request.as_reader().read_to_string(&mut body);
+    }
+    let result: Result<Value, String> = match (method.as_str(), path.as_str()) {
+        ("GET", "/v1/health") => Ok(json!({"ok": true, "version": VERSION, "pid": std::process::id()})),
+        ("GET", "/v1/status") => Ok(json!({"ok": true, "snapshot": (handles.snapshot)()})),
+        ("GET", "/v1/logs") => {
+            let id = params.get("id").cloned().unwrap_or_default();
+            let lines = params.get("lines").and_then(|v| v.parse::<usize>().ok()).unwrap_or(200);
+            Ok(json!({"ok": true, "id": id, "lines": (handles.logs)(&id, lines)}))
+        }
+        ("GET", "/v1/config") => Ok(json!({"ok": true, "settings": (handles.settings)()})),
+        ("POST", "/v1/config") => match serde_json::from_str::<Value>(&body) {
+            Ok(v) => {
+                let patch = v.get("patch").cloned().unwrap_or(Value::Null);
+                if patch.is_null() {
+                    Err("需要 patch 对象".into())
+                } else {
+                    let current = serde_json::to_value((handles.settings)()).unwrap_or(Value::Null);
+                    let merged = merge(current, patch);
+                    match serde_json::from_value::<Settings>(merged) {
+                        Ok(next) => Ok(json!({"ok": true, "settings": (handles.set_settings)(next)})),
+                        Err(e) => Err(format!("配置不合法：{e}")),
+                    }
+                }
+            }
+            Err(e) => Err(format!("请求体不是 JSON：{e}")),
+        },
+        ("POST", "/v1/act") => match serde_json::from_str::<Value>(&body) {
+            Ok(v) => {
+                let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                crate::applog::log(format!("控制 API：{action} {id}"));
+                let out = (handles.act)(&id, &action);
+                Ok(json!({"ok": out.ok, "error": out.error}))
+            }
+            Err(e) => Err(format!("请求体不是 JSON：{e}")),
+        },
+        ("POST", "/v1/refresh") => {
+            crate::applog::log("控制 API：刷新项目");
+            (handles.refresh)();
+            Ok(json!({"ok": true}))
+        }
+        ("POST", "/v1/open") => {
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let id = v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let view = v.get("view").and_then(|x| x.as_str()).map(|s| s.to_string());
+            crate::applog::log(match &id {
+                Some(one) => format!("控制 API：打开面板 {one}"),
+                None => "控制 API：打开面板".to_string(),
+            });
+            (handles.open)(id, view);
+            Ok(json!({"ok": true}))
+        }
+        ("POST", "/v1/quit") => {
+            (handles.quit)();
+            Ok(json!({"ok": true}))
+        }
+        _ => Err(format!("没有这个接口：{} {}", method, path)),
+    };
+    match result {
+        Ok(value) => respond(request, 200, value),
+        Err(message) => respond(request, 400, json!({"ok": false, "error": message})),
+    }
+}
+
+/// 只把 patch 里出现的字段合进当前设置（数组整体替换）。
+pub fn merge(base: Value, patch: Value) -> Value {
+    match (base, patch) {
+        (Value::Object(mut b), Value::Object(p)) => {
+            for (k, v) in p {
+                let current = b.remove(&k).unwrap_or(Value::Null);
+                b.insert(k, merge(current, v));
+            }
+            Value::Object(b)
+        }
+        (_, other) => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_path_and_query() {
+        let (p, q) = split_query("/v1/logs?id=abc&lines=50");
+        assert_eq!(p, "/v1/logs");
+        assert_eq!(q.get("id").unwrap(), "abc");
+        assert_eq!(q.get("lines").unwrap(), "50");
+    }
+
+    #[test]
+    fn decodes_percent_escapes() {
+        let (_, q) = split_query("/v1/logs?id=command%3AE%3A%5Cprojects%5Cdemo%3Adev");
+        assert_eq!(q.get("id").unwrap(), r"command:E:\projects\demo:dev");
+    }
+
+    #[test]
+    fn accepts_token_from_header_or_query() {
+        let header = Header::from_bytes(&b"x-devdeck-token"[..], &b"abc"[..]).unwrap();
+        let mut q = HashMap::new();
+        assert!(token_ok(&[header], &q, "abc"));
+        q.insert("token".into(), "abc".into());
+        assert!(token_ok(&[], &q, "abc"));
+        assert!(!token_ok(&[], &q, "other"));
+        q.insert("token".into(), "other".into());
+        assert!(!token_ok(&[], &q, "abc"));
+    }
+
+    #[test]
+    fn merges_nested_patches() {
+        let base = json!({"scanDepth": 2, "ui": {"launchAtLogin": false, "errorIcon": true}, "scanRoots": ["a"]});
+        let merged = merge(base, json!({"ui": {"launchAtLogin": true}, "scanRoots": ["b", "c"]}));
+        assert_eq!(merged["ui"]["launchAtLogin"], true);
+        assert_eq!(merged["ui"]["errorIcon"], true);
+        assert_eq!(merged["scanDepth"], 2);
+        assert_eq!(merged["scanRoots"], json!(["b", "c"]));
+    }
+}

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "project": "Demo 示例项目",
+  "project": "全局",
   "services": [
     {
       "id": "dev",

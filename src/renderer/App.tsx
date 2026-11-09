@@ -1,6 +1,6 @@
 /** DevDeck 面板：栅格布局 + 明暗变量 + 右侧日志（定稿 dir-4-final 的实现）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
+import type { AppLogLine, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
 import { api } from './api';
 
 type View = 'panel' | 'settings';
@@ -17,7 +17,13 @@ function clockText(date: Date): string {
 function stateClass(svc: ServiceView): string {
   if (svc.state === 'running') return 'g';
   if (svc.state === 'error') return 'e';
+  if (svc.state === 'starting' || svc.state === 'stopping') return svc.state;
+  if (svc.state === 'blocked') return 'blocked';
   return 'd';
+}
+
+function prettyUrl(url: string): string {
+  return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
 }
 
 const HIGHLIGHT = /(https?:\/\/\S+|\b(?:ready|listening|compiled|hmr update|200|201|304|error|ERR!|failed)\b)/g;
@@ -57,6 +63,48 @@ function renderLogLine(line: string, index: number) {
   );
 }
 
+const STATE_LABEL: Record<string, string> = {
+  stopped: '已停止',
+  starting: '启动中',
+  running: '运行中',
+  stopping: '停止中',
+  error: '错误',
+  unavailable: '不可用',
+  blocked: '端口被占用',
+};
+
+function hms(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function stateText(svc: Snapshot['groups'][number]['services'][number]) {
+  return svc.status && svc.status !== svc.state ? svc.status : STATE_LABEL[svc.state] ?? svc.state;
+}
+
+function fmtMem(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const mb = bytes / 1024 / 1024;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)}G`;
+  if (mb >= 100) return `${Math.round(mb)}M`;
+  return `${mb.toFixed(mb >= 10 ? 0 : 1)}M`;
+}
+
+/** 行内实时占用：CPU 百分比 + 内存。未运行时留空。 */
+function usageText(svc: ServiceView): string {
+  const cpu = typeof svc.cpuPct === 'number' ? `${svc.cpuPct >= 10 ? Math.round(svc.cpuPct) : svc.cpuPct.toFixed(1)}%` : '';
+  const mem = fmtMem(svc.memBytes);
+  return [cpu, mem].filter(Boolean).join(' · ');
+}
+
+interface Conflict {
+  id: string;
+  name: string;
+  port?: number;
+  pids: number[];
+}
+
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -66,6 +114,14 @@ export function App() {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<Toast | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [query, setQuery] = useState('');
+  const [onlyRunning, setOnlyRunning] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [sideTab, setSideTab] = useState<'svc' | 'app'>('app');
+  const [appLog, setAppLog] = useState<AppLogLine[]>([]);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const pickedOnce = useRef(false);
   const selectedRef = useRef<string | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -82,7 +138,10 @@ export function App() {
     api.snapshot().then((next) => alive && setSnapshot(next));
     api.theme().then((next) => alive && setTheme(next));
     const offSnapshot = api.onSnapshot((next) => setSnapshot(next));
-    const offTheme = api.onTheme((next) => setTheme(next));
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyTheme = () => setTheme(mq.matches ? 'dark' : 'light');
+    applyTheme();
+    mq.addEventListener('change', applyTheme);
     const offView = api.onView((payload) => {
       setView(payload.view);
       if (payload.serviceId) setSelected(payload.serviceId);
@@ -91,7 +150,7 @@ export function App() {
     return () => {
       alive = false;
       offSnapshot();
-      offTheme();
+      mq.removeEventListener('change', applyTheme);
       offView();
       window.clearInterval(timer);
     };
@@ -99,6 +158,27 @@ export function App() {
 
   const groups = snapshot?.groups ?? [];
   const flat = useMemo(() => groups.flatMap((group) => group.services), [groups]);
+  const needle = query.trim().toLowerCase();
+  const visible = useMemo(() => {
+    return groups
+      .map((group) => {
+        const all = group.services;
+        const services = all.filter((svc) => {
+          if (onlyRunning && svc.state !== 'running' && svc.state !== 'starting') return false;
+          if (!needle) return true;
+          return (
+            svc.name.toLowerCase().includes(needle) ||
+            group.name.toLowerCase().includes(needle) ||
+            (svc.subtitle ?? '').toLowerCase().includes(needle) ||
+            String(svc.port ?? '').includes(needle) ||
+            svc.id.toLowerCase().includes(needle)
+          );
+        });
+        return { name: group.name, path: group.path, all, services };
+      })
+      .filter((group) => group.services.length > 0);
+  }, [groups, needle, onlyRunning]);
+  const shown = useMemo(() => visible.flatMap((group) => group.services), [visible]);
   const current = useMemo(() => flat.find((svc) => svc.id === selected) ?? null, [flat, selected]);
   const wide = view === 'panel' && !!selected;
 
@@ -107,18 +187,51 @@ export function App() {
     api.panelResize(wide);
   }, [wide]);
 
+  // 刚打开面板时：优先选中一个正在运行的服务，这样右边直接有日志可看
+  useEffect(() => {
+    if (pickedOnce.current || !snapshot) return;
+    if (selected) {
+      pickedOnce.current = true;
+      return;
+    }
+    const running = flat.find((svc) => svc.state === 'running' && !svc.batch);
+    if (running) {
+      pickedOnce.current = true;
+      setSelected(running.id);
+    }
+  }, [snapshot, flat, selected]);
+
   // 选中项消失（项目被移除）时收起
   useEffect(() => {
     if (selected && snapshot && !flat.some((svc) => svc.id === selected)) setSelected(null);
   }, [selected, snapshot, flat]);
 
+  // 选中服务就切到它的输出
+  useEffect(() => {
+    if (selected) setSideTab('svc');
+  }, [selected]);
+
+  // DevDeck 自己的日志：没选中服务时右侧就是它
+  useEffect(() => {
+    let alive = true;
+    const pull = () =>
+      api
+        .appLog(400)
+        .then((lines) => alive && setAppLog(lines))
+        .catch(() => undefined);
+    void pull();
+    const timer = window.setInterval(pull, sideTab === 'app' ? 1500 : 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [sideTab]);
+
   // 日志跟随
   useEffect(() => {
     api.follow(selected);
-    if (!selected) {
-      setLogs([]);
-      return;
-    }
+    setLogs([]);
+    if (!selected) return;
     let alive = true;
     api.logs(selected, 200).then((lines) => alive && setLogs(lines));
     return () => {
@@ -130,7 +243,7 @@ export function App() {
     () =>
       api.onLog((chunk) => {
         if (chunk.serviceId !== selectedRef.current) return;
-        setLogs((prev) => [...prev, ...chunk.lines].slice(-400));
+        setLogs(chunk.lines.slice(-400));
       }),
     [],
   );
@@ -139,6 +252,12 @@ export function App() {
     const box = logBoxRef.current;
     if (box) box.scrollTop = box.scrollHeight;
   }, [logs]);
+
+  const focusSearch = useCallback(() => {
+    setView('panel');
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  }, []);
 
   const runAction = useCallback(
     async (svc: ServiceView, action: ServiceAction) => {
@@ -149,7 +268,24 @@ export function App() {
         delete next[svc.id];
         return next;
       });
-      if (!result.ok) showToast(`${svc.name}：${result.error ?? '操作失败'}`, true);
+      if (!result.ok) {
+        // 端口被别的进程占着：问一下要不要结束它
+        if (action === 'start') {
+          const fresh = await api.snapshot();
+          setSnapshot(fresh);
+          const row = fresh.groups.flatMap((g) => g.services).find((item) => item.id === svc.id);
+          if (row?.blockedPort) {
+            setConflict({
+              id: svc.id,
+              name: svc.name,
+              port: row.blockedPort,
+              pids: row.blockedPids ?? (row.blockedPid ? [row.blockedPid] : []),
+            });
+            return;
+          }
+        }
+        showToast(`${svc.name}：${result.error ?? '操作失败'}`, true);
+      }
     },
     [showToast],
   );
@@ -182,18 +318,25 @@ export function App() {
       if (event.key === 'Escape') {
         event.preventDefault();
         if (view === 'settings') setView('panel');
+        else if (query) setQuery('');
         else if (selected) setSelected(null);
         else api.hide();
         return;
       }
       if (view !== 'panel') return;
+      if (event.key === '/') {
+        event.preventDefault();
+        focusSearch();
+        return;
+      }
 
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        if (!flat.length) return;
+        if (!shown.length) return;
         const delta = event.key === 'ArrowDown' ? 1 : -1;
-        const nextIndex = index < 0 ? (delta > 0 ? 0 : flat.length - 1) : (index + delta + flat.length) % flat.length;
-        setSelected(flat[nextIndex].id);
+        const at = shown.findIndex((svc) => svc.id === current?.id);
+        const nextIndex = at < 0 ? (delta > 0 ? 0 : shown.length - 1) : (at + delta + shown.length) % shown.length;
+        setSelected(shown[nextIndex].id);
         return;
       }
       if (!current) return;
@@ -215,6 +358,16 @@ export function App() {
         void api.setAutoStart(current.id, !current.autoStart);
         return;
       }
+      if (key === 'j' && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        setSideTab((prev) => (prev === 'app' ? 'svc' : 'app'));
+        return;
+      }
+      if (key === 'z' && !event.ctrlKey && !event.metaKey && current.kind !== 'port') {
+        event.preventDefault();
+        void api.setAutoRestart(current.id, !current.autoRestart);
+        return;
+      }
       if (key === 'l' && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
         setSelected((prev) => (prev ? null : flat[0]?.id ?? null));
@@ -222,7 +375,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, current, flat, busy, selected, runAction]);
+  }, [view, current, flat, shown, busy, selected, query, runAction, focusSearch]);
 
   const hasError = flat.some((svc) => svc.state === 'error');
   const running = snapshot?.runningCount ?? 0;
@@ -230,16 +383,21 @@ export function App() {
 
   return (
     <div className={`panel ${theme === 'dark' ? 'dark' : ''} ${wide ? 'wide' : ''}`}>
-      <div className="mast">
+      <div className="mast" data-tauri-drag-region>
         <span className={`mk ${hasError ? 'err' : ''}`} />
         <span className="wm">DEVDECK</span>
         <span className="clk">{clockText(now)}</span>
+        <button type="button" className="x" title="收起窗口（Esc）" onClick={() => void api.hide()}>
+          ✕
+        </button>
       </div>
 
       {view === 'panel' ? (
         <>
-          <div className="count">
-            <b>{running}</b>
+          <div className={`count ${onlyRunning ? 'on' : ''}`}>
+            <button type="button" className="big" onClick={() => setOnlyRunning((v) => !v)} title="只看正在运行的服务">
+              {running}
+            </button>
             <div className="ct">
               <span>SERVICES RUNNING</span>
               <span>OF {total} REGISTERED</span>
@@ -253,26 +411,72 @@ export function App() {
             </div>
           ) : null}
 
+          <div className="find">
+            <input
+              ref={searchRef}
+              value={query}
+              placeholder="搜索服务 / 项目 / 端口"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setQuery('');
+                  (event.target as HTMLInputElement).blur();
+                }
+              }}
+            />
+            {query ? (
+              <button type="button" className="clr" onClick={() => setQuery('')} title="清空搜索">
+                ✕
+              </button>
+            ) : (
+              <span className="hint">/</span>
+            )}
+            {onlyRunning ? (
+              <button type="button" className="chip" onClick={() => setOnlyRunning(false)}>
+                只看运行中 ✕
+              </button>
+            ) : null}
+          </div>
+
           <div className="split">
             <div className="list">
-              {groups.map((group, groupIndex) => {
-                const groupRunning = group.services.filter((svc) => svc.state === 'running').length;
+              {flat.length > 0 && visible.length === 0 ? (
+                <div className="nomatch">
+                  没有匹配「{query}」的服务
+                  <button type="button" onClick={() => { setQuery(''); setOnlyRunning(false); }}>
+                    清空筛选
+                  </button>
+                </div>
+              ) : null}
+              {visible.map((group, groupIndex) => {
+                const groupRunning = group.all.filter((svc) => !svc.batch && svc.state === 'running').length;
+                const realCount = group.all.filter((svc) => !svc.batch).length;
+                const isFolded = !!collapsed[group.name];
                 return (
-                  <div className="grp" key={group.name}>
-                    <div className="sec">
+                  <div className={`grp ${isFolded ? 'folded' : ''}`} key={group.name}>
+                    <button
+                      type="button"
+                      className="sec"
+                      onClick={() => setCollapsed((prev) => ({ ...prev, [group.name]: !prev[group.name] }))}
+                      title={isFolded ? '展开分组' : '收起分组'}
+                    >
                       <i>{String(groupIndex + 1).padStart(2, '0')}</i>
                       <span>{group.name.toUpperCase()}</span>
                       <em>
-                        {groupRunning} / {group.services.length}
+                        {groupRunning} / {realCount}
                       </em>
-                    </div>
-                    {group.services.map((svc) => {
+                      <u className="fold">{isFolded ? '＋' : '－'}</u>
+                    </button>
+                    {isFolded ? null : group.services.map((svc) => {
                       const isBusy = !!busy[svc.id];
                       const action: ServiceAction | null = svc.canStop ? 'stop' : svc.canStart ? 'start' : null;
                       return (
                         <div
                           key={svc.id}
-                          className={`row ${selected === svc.id ? 'hot' : ''}`}
+                          className={`row ${selected === svc.id ? 'hot' : ''} ${svc.batch ? 'batch' : ''} ${
+                            svc.parent ? 'member' : ''
+                          } ${svc.state === 'running' ? 'live' : ''}`}
                           onClick={() => setSelected((prev) => (prev === svc.id ? null : svc.id))}
                           onDoubleClick={() => {
                             if (svc.url) void api.openUrl(svc.url);
@@ -281,15 +485,37 @@ export function App() {
                           title={`${svc.detail || svc.status}\n${svc.projectPath ?? ''}`}
                         >
                           <div className="nm">
-                            {svc.name}
-                            <small>{svc.subtitle || svc.state}</small>
+                            <span className="nt">{svc.name}</span>
+                            {svc.batch ? (
+                              <small className="allmeta">
+                                {svc.detail} · {svc.members.length} 个成员
+                              </small>
+                            ) : svc.url ? (
+                              <button
+                                type="button"
+                                className="ln"
+                                title={`在浏览器打开 ${svc.url}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void api.openUrl(svc.url!);
+                                }}
+                              >
+                                {prettyUrl(svc.url)} ↗
+                              </button>
+                            ) : (
+                              <small>{svc.batch ? svc.detail : svc.subtitle || STATE_LABEL[svc.state] || svc.state}</small>
+                            )}
                           </div>
-                          <div className="pt">{svc.port ?? '—'}</div>
-                          <div className={`st ${stateClass(svc)}`}>
-                            <span className="lbl">{svc.status || svc.state}</span>
+                          <div className={`st ${stateClass(svc)}`} title={stateText(svc)}>
+                            <span className="stl">
+                              <span className="dot" />
+                              {svc.port ?? '—'}
+                            </span>
+                            {usageText(svc) ? <span className="usg">{usageText(svc)}</span> : null}
                           </div>
                           <div className="au">
                             {svc.kind === 'port' ? null : (
+                              <>
                               <button
                                 type="button"
                                 className={`auto ${svc.autoStart ? 'on' : ''}`}
@@ -305,6 +531,27 @@ export function App() {
                               >
                                 自
                               </button>
+                              {svc.batch ? null : (
+                              <button
+                                type="button"
+                                className={`auto ar ${svc.autoRestart ? 'on' : ''}`}
+                                disabled={svc.batch}
+                                title={
+                                  svc.batch
+                                    ? '批量行不单独重启，成员各自负责'
+                                    : svc.autoRestart
+                                      ? '挂掉自动重启：开（点击关闭）'
+                                      : '挂掉自动重启：关（点击打开）'
+                                }
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void api.setAutoRestart(svc.id, !svc.autoRestart);
+                                }}
+                              >
+                                重
+                              </button>
+                              )}
+                              </>
                             )}
                           </div>
                           <div className="ctl">
@@ -316,10 +563,29 @@ export function App() {
                                 title={`${action === 'stop' ? '停止' : '启动'} ${svc.name}（Enter）`}
                                 onClick={(event) => {
                                   event.stopPropagation();
+                                  if (action === 'start' && svc.blockedPort) {
+                                    setConflict({
+                                      id: svc.id,
+                                      name: svc.name,
+                                      port: svc.blockedPort,
+                                      pids: svc.blockedPids ?? (svc.blockedPid ? [svc.blockedPid] : []),
+                                    });
+                                    return;
+                                  }
                                   void runAction(svc, action);
                                 }}
                               >
-                                {isBusy ? '…' : action === 'stop' ? '■ 停止' : '▶ 启动'}
+                                {isBusy
+                                  ? '…'
+                                  : svc.batch
+                                    ? action === 'stop'
+                                      ? '■ 全部'
+                                      : '▶ 全部'
+                                    : action === 'stop'
+                                      ? '■ 停止'
+                                      : svc.owner === 'external'
+                                        ? '▶ 强启'
+                                        : '▶ 启动'}
                               </button>
                             ) : (
                               <span className="nol" title={svc.detail || '这个服务的端口由别的进程占用，去那里管'}>
@@ -335,29 +601,113 @@ export function App() {
               })}
             </div>
 
-            {current ? (
-              <div className="side">
-                <div className="side-h">
-                  <b>STDOUT</b>
-                  <span>
-                    {current.name} · 最后 {logs.length} 行
-                  </span>
-                  <em>{current.port ? `:${current.port}` : current.state}</em>
+            <div className="side">
+              <div className="side-h" data-tauri-drag-region>
+                <div className="tabs">
+                  <button
+                    className={sideTab === 'svc' ? 'on' : ''}
+                    onClick={() => setSideTab('svc')}
+                  >
+                    服务输出
+                  </button>
+                  <button
+                    className={sideTab === 'app' ? 'on' : ''}
+                    onClick={() => setSideTab('app')}
+                  >
+                    DevDeck 日志
+                  </button>
                 </div>
-                <div className="side-b" ref={logBoxRef}>
-                  {logs.length ? (
-                    logs.map((line, index) => renderLogLine(line, index))
-                  ) : (
-                    <div className="none">（还没有输出{current.state === 'stopped' ? '，服务未运行' : '，稍等'}）</div>
-                  )}
-                </div>
-                <div className="side-f">
-                  {current.detail || current.status}
-                  {' · '}L 收起日志
+                <span>
+                  {sideTab === 'svc'
+                    ? current
+                      ? `${current.name} · 最后 ${logs.length} 行`
+                      : '没选中服务'
+                    : `最近 ${appLog.length} 条`}
+                </span>
+                {sideTab === 'svc' && current ? <em>{stateText(current)}</em> : null}
+              </div>
+              {sideTab === 'svc' ? (
+                <>
+                  <div className="side-b" ref={logBoxRef}>
+                    {!current ? (
+                      <div className="none">
+                        <b>选中一行看它的输出</b>
+                        <br />
+                        ↑↓ 选择 · Enter 启停 · R 重启 · A 自启 · Z 自愈
+                        <br />
+                        / 搜索 · L 收起日志 · Esc 收窗口 · Alt+Shift+D 开合面板
+                      </div>
+                    ) : logs.length ? (
+                      logs.map((line, index) => renderLogLine(line, index))
+                    ) : (
+                      <div className="none">
+                        （还没有输出{current.state === 'stopped' ? '，服务未运行' : '，稍等'}）
+                      </div>
+                    )}
+                  </div>
+                  <div className="side-f">
+                    {current ? current.detail || current.status : 'DevDeck 自己的动作在「DevDeck 日志」里'}
+                    {' · '}L 收起日志
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="side-b applog">
+                    {appLog.length ? (
+                      appLog.map((line) => (
+                        <div className="al" key={`${line.at}-${line.text}`}>
+                          <time>{hms(line.at)}</time>
+                          <span>{line.text}</span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="none">（暂无记录）</div>
+                    )}
+                  </div>
+                  <div className="side-f">
+                    DevDeck 自己的动作：扫描、启停、就绪、退出、端口冲突、podman
+                    <button
+                      className="mini"
+                      onClick={() => {
+                        void api.clearAppLog().then(() => setAppLog([]));
+                      }}
+                    >
+                      清空
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {conflict ? (
+            <div className="modal" role="dialog" aria-modal="true">
+              <div className="mbox">
+                <b>端口 {conflict.port} 已经被占用</b>
+                <p>
+                  {conflict.pids.length
+                    ? `pid ${conflict.pids.join('、')} 正占着这个端口。杀掉${conflict.pids.length > 1 ? '这些进程' : '它'}，再启动「${conflict.name}」？`
+                    : `有别的进程占着这个端口。杀掉它，再启动「${conflict.name}」？`}
+                </p>
+                <div className="mact">
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => {
+                      const target = flat.find((item) => item.id === conflict.id);
+                      setConflict(null);
+                      if (target) void runAction(target, 'start-force');
+                    }}
+                  >
+                    杀掉并重试启动
+                  </button>
+                  <button type="button" className="mini plain" onClick={() => setConflict(null)}>
+                    算了
+                  </button>
                 </div>
               </div>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
 
           {snapshot && !snapshot.podman.available ? (
             <div className="banner">
@@ -383,6 +733,12 @@ export function App() {
             <button type="button" onClick={() => setView('settings')}>
               设置
             </button>
+            <button type="button" onClick={() => setSideTab(sideTab === 'app' ? 'svc' : 'app')}>
+              日志
+            </button>
+            <span className="lg" title="行内两个小方块：切换自启 / 自愈">
+              自 自启 · 重 自愈
+            </span>
             <span className="esc">ESC 关闭</span>
           </div>
         </>
@@ -410,13 +766,17 @@ interface SettingsProps {
 function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
   const [settings, setSettings] = useState<Settings | null>(snapshot?.settings ?? null);
   const [distro, setDistro] = useState(snapshot?.settings.podman.distro ?? 'Ubuntu');
+  const [hotkeyDraft, setHotkeyDraft] = useState(snapshot?.settings.ui.hotkey ?? 'Alt+Shift+D');
 
   useEffect(() => {
     if (snapshot) setSettings(snapshot.settings);
   }, [snapshot]);
 
   useEffect(() => {
-    if (settings) setDistro(settings.podman.distro);
+    if (settings) {
+      setDistro(settings.podman.distro);
+      setHotkeyDraft(settings.ui.hotkey);
+    }
   }, [settings]);
 
   const patch = useCallback(
@@ -525,12 +885,30 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
         <label className="opt">
           <span className="k">
             显示未注册容器
-            <small>没有在 devdeck.json 里声明的容器放到「Podman（未注册）」</small>
+            <small>没有在 devdeck.json 里声明的容器也归到「全局」分组，并标上「未注册」</small>
           </span>
           <input
             type="checkbox"
             checked={settings.ui.showUndeclaredContainers}
             onChange={(event) => void patch({ ui: { ...settings.ui, showUndeclaredContainers: event.target.checked } })}
+          />
+        </label>
+
+        <h4>全局快捷键</h4>
+        <label className="opt">
+          <span className="k">
+            打开 / 收起面板
+            <small>写法如 Alt+Shift+D、Ctrl+Alt+K；留空表示不启用</small>
+          </span>
+          <input
+            type="text"
+            value={hotkeyDraft}
+            placeholder="Alt+Shift+D"
+            onChange={(event) => setHotkeyDraft(event.target.value)}
+            onBlur={() => {
+              const next = hotkeyDraft.trim();
+              if (next !== settings.ui.hotkey) void patch({ ui: { ...settings.ui, hotkey: next } });
+            }}
           />
         </label>
 
@@ -572,6 +950,28 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
             <span style={{ color: 'var(--mut)' }}>还没有注册服务</span>
           </div>
         ) : null}
+
+        <h4>挂掉自动重启</h4>
+        {(snapshot?.groups ?? [])
+          .flatMap((group) => group.services)
+          .filter((svc) => svc.kind !== 'port')
+          .map((svc) => (
+            <label className="opt" key={`ar-${svc.id}`}>
+              <span className="k">
+                {svc.name}
+                <small>{svc.batch ? '批量行不单独重启，成员各自负责' : '进程意外退出后再拉起来'}</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={svc.autoRestart}
+                disabled={svc.batch}
+                onChange={async (event) => {
+                  const next = await api.setAutoRestart(svc.id, event.target.checked);
+                  setSettings(next);
+                }}
+              />
+            </label>
+          ))}
 
         <h4>应用</h4>
         <label className="opt">
