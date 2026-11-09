@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { ActionResult, AppLogLine, DevdeckApi, ImportResult, LogChunk, ServiceAction, Settings, Snapshot } from '../shared/types';
+import type { ActionResult, AppLogLine, DevdeckApi, ImportResult, LogChunk, McpInfo, ServiceAction, Settings, Snapshot } from '../shared/types';
 
 let followId: string | null = null;
 const logSubs = new Set<(chunk: LogChunk) => void>();
@@ -59,6 +59,7 @@ export const api: DevdeckApi = {
   setAutoRestart: (serviceId: string, enabled: boolean) =>
     invoke<Settings>('set_auto_restart', { serviceId, enabled }),
   refresh: () => invoke<Snapshot>('refresh'),
+  mcpInfo: () => invoke<McpInfo>('get_mcp_info'),
   theme: () => Promise.resolve(detectTheme()),
   onTheme: () => () => undefined,
   quit: () => invoke<void>('quit_app'),

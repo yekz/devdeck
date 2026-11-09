@@ -131,6 +131,13 @@ pub struct UiSettings {
     /// 打开/收起面板的全局快捷键，空字符串表示不启用
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
+    /// 主题：auto（跟随系统）/ light / dark
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    "auto".to_string()
 }
 
 fn default_hotkey() -> String {
@@ -147,6 +154,7 @@ impl Default for UiSettings {
             auto_start_on_launch: true,
             health_check: true,
             hotkey: default_hotkey(),
+            theme: default_theme(),
         }
     }
 }
@@ -197,6 +205,8 @@ pub struct PortEntry {
     pub label: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
 }
 
 /// 面板上渲染的筹码：多一个「这个端口现在在听吗」
@@ -208,6 +218,8 @@ pub struct ServiceEntry {
     pub label: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
     #[serde(default)]
     pub live: bool,
 }

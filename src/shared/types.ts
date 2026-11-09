@@ -58,7 +58,7 @@ export interface ServiceView {
   tail?: string[];
   ports?: number[];
   pids?: number[];
-  entries?: { port: number; label?: string | null; url?: string | null; live: boolean }[];
+  entries?: { port: number; label?: string | null; url?: string | null; hint?: string | null; live: boolean }[];
   since: number;
   errorLine?: string;
   projectPath?: string;
@@ -111,6 +111,8 @@ export interface UiSettings {
   healthCheck: boolean;
   /** 打开/收起面板的全局快捷键，如 "Alt+Shift+D"；空字符串表示不启用。 */
   hotkey: string;
+  /** auto = 跟随系统；light / dark 固定主题 */
+  theme: 'auto' | 'light' | 'dark';
 }
 
 export interface Settings {
@@ -147,6 +149,17 @@ export interface AppLogLine {
   text: string;
 }
 
+/** MCP / 控制 API 的自描述信息：底栏状态与「MCP 接入」弹窗用 */
+export interface McpInfo {
+  ready: boolean;
+  port: number | null;
+  controlFile: string;
+  serverPath: string;
+  addCommand: string;
+  jsonSnippet: string;
+  tools: string[];
+}
+
 export interface DevdeckApi {
   appLog(lines?: number): Promise<AppLogLine[]>;
   clearAppLog(): Promise<void>;
@@ -169,6 +182,8 @@ export interface DevdeckApi {
   setHotkey(spec: string): Promise<Settings>;
   setAutoRestart(serviceId: string, enabled: boolean): Promise<Settings>;
   refresh(): Promise<Snapshot>;
+  /** MCP server 的接入信息（端口可能晚于首屏就绪） */
+  mcpInfo(): Promise<McpInfo>;
   theme(): Promise<'light' | 'dark'>;
   onTheme(cb: (theme: 'light' | 'dark') => void): () => void;
   onView(cb: (payload: { view: 'panel' | 'settings'; serviceId?: string }) => void): () => void;

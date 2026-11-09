@@ -150,6 +150,13 @@ pub fn first_port(ports: &str) -> Option<u16> {
 }
 
 /// 重启后认领旧进程的三种结论。
+/// podman 一次轮询拆成两拍：容器列表先回来让 MySQL 立刻出现，stats 慢慢补。
+enum PodMsg {
+    List(Vec<Container>),
+    Stats(HashMap<String, podman::ContainerStat>),
+    Err(String),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Adoption {
     /// 进程活着、端口在听、HTTP 也应答 → 直接显示运行中
@@ -283,7 +290,15 @@ pub struct Registry {
     podman_error: Option<String>,
     podman_last: u64,
     podman_fail: u32,
-    podman_pending: Option<Receiver<Result<(Vec<Container>, HashMap<String, podman::ContainerStat>), String>>>,
+    podman_pending: Option<Receiver<PodMsg>>,
+    /// tick 开头抓一次全系统 pid，避免每个服务都 spawn tasklist
+    live_pids: std::collections::HashSet<u32>,
+    /// 端口探测结果缓存（每 3s 刷一次，view 里不再现场探）
+    port_live: HashMap<u16, bool>,
+    port_probe_at: u64,
+    boot_at: u64,
+    need_claim: bool,
+    usage_at: u64,
     podman_containers: Vec<Container>,
     podman_stats: HashMap<String, podman::ContainerStat>,
     last_tick: u64,
@@ -303,6 +318,12 @@ impl Registry {
             podman_last: 0,
             podman_fail: 0,
             podman_pending: None,
+            live_pids: std::collections::HashSet::new(),
+            port_live: HashMap::new(),
+            port_probe_at: 0,
+            boot_at: 0,
+            need_claim: true,
+            usage_at: 0,
             podman_stats: HashMap::new(),
             podman_containers: Vec::new(),
             last_tick: 0,
@@ -365,7 +386,7 @@ impl Registry {
             crate::applog::log(format!("配置错误：{} — {}", e.path, e.message));
         }
         self.sync_podman_services();
-        self.claim_runtimes();
+        self.need_claim = true;
     }
 
     fn fresh_svc(&self, id: String, def: &ServiceDef, project: &DiscoveredProject, order: usize) -> Svc {
@@ -404,6 +425,8 @@ impl Registry {
     }
 
     fn claim_runtimes(&mut self) {
+        let mut claimed = 0usize;
+        let mut count_removed = 0usize;
         let mut stale: Vec<String> = Vec::new();
         for i in 0..self.services.len() {
             let id = self.services[i].id.clone();
@@ -419,15 +442,16 @@ impl Registry {
                 (Some(p), _) => proc::probe_port(p),
                 (None, _) => true,
             };
-            let alive = proc::pid_alive(rec.pid);
+            let alive = self.alive(rec.pid);
             // 端口在听不等于服务能用：python/vite 之类的进程可能已经半死，只剩 socket 在 accept。
             // 有 url 的话，只有真的应答 HTTP 才敢认领成「运行中」。
-            let url_ok = match self.services[i].def.url.as_deref() {
-                Some(u) => proc::http_ok(u, 1200),
-                None => true,
-            };
+            // 这里不做 HTTP 探活：认领发生在首屏之后的那一拍，十几个服务各来一次
+            // 1.2s 的 GET 会把整把 registry 锁按住好几秒，界面上的点击就全卡住。
+            // 端口在听就先按「运行中」认领，真有僵尸由后面的 health_sweep 判死。
+            let url_ok = port_ok;
             match adoption(alive, port_ok, url_ok) {
                 Adoption::Running => {
+                    claimed += 1;
                     let port = self.services[i].def.port;
                     // 认领的进程拿不到 stdout，但上次写的日志文件还在：先灌进缓冲，
                     // 右侧面板和列表的「最近 3 行」才不会一片空白。
@@ -471,9 +495,14 @@ impl Registry {
                 Adoption::Stale => stale.push(id),
             }
         }
+        count_removed = stale.len();
         for id in stale {
             self.runtimes.remove(&id);
         }
+        crate::applog::log(format!(
+            "认领完成：{claimed} 个服务接回上次的运行状态（丢弃 {} 条过期记录）",
+            count_removed
+        ));
     }
 
     fn find_container(&self, name: &str) -> Option<Container> {
@@ -570,39 +599,68 @@ impl Registry {
         }
         let cfg = self.settings.podman.clone();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let result = podman::list_containers(&cfg)
-                .map(|list| (list, podman::container_stats(&cfg).unwrap_or_default()));
-            let _ = tx.send(result);
+        std::thread::spawn(move || match podman::list_containers(&cfg) {
+            Ok(list) => {
+                let _ = tx.send(PodMsg::List(list));
+                let stats = podman::container_stats(&cfg).unwrap_or_default();
+                let _ = tx.send(PodMsg::Stats(stats));
+            }
+            Err(err) => {
+                let _ = tx.send(PodMsg::Err(err));
+            }
         });
         self.podman_pending = Some(rx);
     }
 
     fn drain_podman(&mut self) {
         let Some(rx) = self.podman_pending.take() else { return };
-        match rx.recv_timeout(Duration::from_millis(30)) {
-            Ok(Ok((list, stats))) => {
-                self.podman_available = true;
-                self.podman_error = None;
-                self.podman_fail = 0;
-                self.podman_containers = list;
-                self.podman_stats = stats;
-                self.podman_last = now_ms();
-                self.sync_podman_services();
-            }
-            Ok(Err(err)) => {
-                if self.podman_fail == 0 {
-                    crate::applog::log(format!("podman 不可用：{err}"));
+        let mut done = false;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(PodMsg::List(list)) => {
+                    crate::timeline(&format!("podman 容器列表到达（{} 个）", list.len()));
+                    crate::applog::log(format!(
+                        "容器列表：{} 个（{} · {}）",
+                        list.len(),
+                        if self.settings.podman.rootful { "root" } else { "rootless" },
+                        self.settings.podman.distro
+                    ));
+                    self.podman_available = true;
+                    self.podman_error = None;
+                    self.podman_fail = 0;
+                    self.podman_containers = list;
+                    self.podman_last = now_ms();
+                    self.sync_podman_services();
                 }
-                self.podman_fail += 1;
-                self.podman_error = Some(err);
-                if self.podman_fail >= 2 {
-                    self.podman_available = false;
+                Ok(PodMsg::Stats(stats)) => {
+                    crate::timeline("podman stats 到达");
+                    self.podman_stats = stats;
+                    done = true;
+                    break;
                 }
-                self.podman_last = now_ms();
-                self.sync_podman_services();
+                Ok(PodMsg::Err(err)) => {
+                    if self.podman_fail == 0 {
+                        crate::applog::log(format!("podman 不可用：{err}"));
+                    }
+                    self.podman_fail += 1;
+                    self.podman_error = Some(err);
+                    if self.podman_fail >= 2 {
+                        self.podman_available = false;
+                    }
+                    self.podman_last = now_ms();
+                    self.sync_podman_services();
+                    done = true;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    done = true;
+                    break;
+                }
             }
-            Err(_) => self.podman_pending = Some(rx),
+        }
+        if !done {
+            self.podman_pending = Some(rx);
         }
     }
 
@@ -620,13 +678,51 @@ impl Registry {
         now_ms().saturating_sub(self.podman_last) >= base
     }
 
+    fn alive(&self, pid: u32) -> bool {
+        if self.live_pids.is_empty() {
+            return proc::pid_alive(pid);
+        }
+        self.live_pids.contains(&pid)
+    }
+
     pub fn tick(&mut self, visible: bool) {
-        self.last_tick = now_ms();
+        let now = now_ms();
+        self.last_tick = now;
+        if self.boot_at == 0 {
+            self.boot_at = now;
+        }
+        // 首屏只做「把列表画出来」这件事：认领、探活、健康检查、用量采样
+        // 这些慢活统一推迟到 900ms 之后，避免第一拍卡住整条 ticker。
+        let slow = now.saturating_sub(self.boot_at) >= 900;
+        self.live_pids = proc::pid_set();
+        if self.port_probe_at == 0 || now_ms().saturating_sub(self.port_probe_at) >= 3_000 {
+            self.port_probe_at = now_ms();
+            // 只探「活着」的服务：停着的必然没人听，探它纯属浪费
+            let ports: Vec<u16> = self
+                .services
+                .iter()
+                .filter(|s| matches!(s.state.as_str(), "running" | "starting" | "stopping" | "blocked"))
+                .flat_map(|s| all_ports(&s.def))
+                .collect();
+            let mut cache = HashMap::new();
+            for port in ports {
+                let live = proc::probe_port(port);
+                cache.insert(port, live);
+            }
+            let undeclared: Vec<u16> = self.podman_containers.iter().filter_map(|c| first_port(&c.ports)).collect();
+            for port in undeclared {
+                cache.entry(port).or_insert_with(|| proc::probe_port(port));
+            }
+            self.port_live = cache;
+        }
         if self.podman_due(visible) {
             self.refresh_podman();
         }
         self.drain_podman();
-        self.sample_usage();
+        if slow && now.saturating_sub(self.usage_at) >= 1_000 {
+            self.usage_at = now;
+            self.sample_usage();
+        }
         let mut stale_runtimes: Vec<String> = Vec::new();
         for i in 0..self.services.len() {
             let outcome = self.poll_one(i);
@@ -638,9 +734,17 @@ impl Registry {
             self.runtimes.remove(&id);
         }
         self.pump_log_files();
-        self.health_sweep(visible);
+        if slow {
+            if self.need_claim {
+                self.need_claim = false;
+                self.claim_runtimes();
+            }
+            self.health_sweep(visible);
+        }
         self.handle_restarts();
-        self.run_auto_start_once();
+        if slow {
+            self.run_auto_start_once();
+        }
     }
 
     /// 追接入方声明的日志文件（devdeck.json 的 logFiles）。
@@ -690,8 +794,10 @@ impl Registry {
                     if f.take(256 * 1024).read_to_end(&mut buf).is_err() {
                         continue;
                     }
+                    // 标签只用短名：`[dev_debug_server.log]` 这种长前缀会把
+                    // 列表里的预览挤掉一半，还不好认。
                     let tag = path
-                        .file_name()
+                        .file_stem()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "log".to_string());
                     let text = String::from_utf8_lossy(&buf);
@@ -716,7 +822,13 @@ impl Registry {
         }
         let interval = if visible { HEALTH_VISIBLE_MS } else { HEALTH_HIDDEN_MS };
         let now = now_ms();
+        // 每拍最多探两个：HTTP 探活是阻塞的，一次探十几个会把 registry 锁按住好几秒，
+        // 界面上的点击、切主题就都排在这把锁后面等着。
+        let mut budget = 2;
         for i in 0..self.services.len() {
+            if budget == 0 {
+                break;
+            }
             let svc = &self.services[i];
             if svc.kind != "command" || svc.state != "running" {
                 continue;
@@ -729,8 +841,9 @@ impl Registry {
             let url = svc.url.clone().or_else(|| svc.def.url.clone());
             let ports = all_ports(&svc.def);
             let managed = svc.def.port_check.as_deref() != Some("self");
+            budget -= 1;
             let ok = match url.as_deref() {
-                Some(u) => proc::http_ok(u, 900),
+                Some(u) => proc::http_ok(u, 400),
                 None if managed && !ports.is_empty() => ports_ready(&ports),
                 _ => true,
             };
@@ -867,7 +980,15 @@ impl Registry {
                 }
             }
             "stopping" => {
-                let alive = svc.pid.map(proc::pid_alive).unwrap_or(false);
+                let alive = {
+                    let pid = svc.pid;
+                    let live = &self.live_pids;
+                    match pid {
+                        Some(p) if !live.is_empty() => live.contains(&p),
+                        Some(p) => proc::pid_alive(p),
+                        None => false,
+                    }
+                };
                 if !alive {
                     svc.state = "stopped".into();
                     svc.since = now_ms();
@@ -1262,7 +1383,7 @@ impl Registry {
         }
         let id = self.services[idx].id.clone();
         match self.services[idx].pid {
-            Some(pid) if proc::pid_alive(pid) => {
+            Some(pid) if self.alive(pid) => {
                 {
                     let svc = &mut self.services[idx];
                     svc.intent_stop = true;
@@ -1437,7 +1558,8 @@ impl Registry {
                         port: e.port,
                         label: e.label.clone(),
                         url: reachable_url(e.port, e.url.as_deref()),
-                        live: proc::probe_port(e.port),
+                        hint: e.hint.clone(),
+                        live: self.port_live.get(&e.port).copied().unwrap_or(false),
                     })
                     .collect(),
                 _ => ports
@@ -1446,7 +1568,8 @@ impl Registry {
                         port: *p,
                         label: None,
                         url: reachable_url(*p, svc.url.as_deref()),
-                        live: proc::probe_port(*p),
+                        hint: None,
+                        live: self.port_live.get(p).copied().unwrap_or(false),
                     })
                     .collect(),
             }

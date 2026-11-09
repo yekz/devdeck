@@ -1,6 +1,6 @@
 /** DevDeck 面板：栅格布局 + 明暗变量 + 右侧日志（定稿 dir-4-final 的实现）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppLogLine, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
+import type { AppLogLine, McpInfo, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
 import { api } from './api';
 
 type View = 'panel' | 'settings';
@@ -152,9 +152,58 @@ interface Conflict {
   pids: number[];
 }
 
+/** MCP 工具 → 一句话用途（后端给的是 devdeck_* 前缀的全名） */
+const MCP_TOOL_NOTE: Record<string, string> = {
+  overview: '看总览',
+  start: '启动',
+  stop: '停止',
+  restart: '重启',
+  logs: '看日志',
+  refresh: '重扫',
+  open_panel: '弹面板',
+  config: '读写设置',
+};
+
+function mcpToolNote(name: string): string {
+  return MCP_TOOL_NOTE[name.replace(/^devdeck_/, '')] ?? '';
+}
+
+/** clipboard API 在旧 webview / 非 https 下会失败，退回 execCommand */
+function fallbackCopy(text: string): boolean {
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.style.position = 'fixed';
+  el.style.opacity = '0';
+  document.body.appendChild(el);
+  el.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(el);
+  return ok;
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 落到 execCommand 兜底 */
+  }
+  return fallbackCopy(text);
+}
+
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+  );
   const [view, setView] = useState<View>('panel');
   const [selected, setSelected] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
@@ -163,6 +212,10 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [conflict, setConflict] = useState<Conflict | null>(null);
+  // MCP：底栏状态徽标 + 「MCP 接入」说明弹窗
+  const [mcp, setMcp] = useState<McpInfo | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpCopied, setMcpCopied] = useState(false);
   const [query, setQuery] = useState('');
   const [onlyRunning, setOnlyRunning] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -224,10 +277,9 @@ export function App() {
   useEffect(() => {
     let alive = true;
     api.snapshot().then((next) => alive && setSnapshot(next));
-    api.theme().then((next) => alive && setTheme(next));
     const offSnapshot = api.onSnapshot((next) => setSnapshot(next));
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const applyTheme = () => setTheme(mq.matches ? 'dark' : 'light');
+    const applyTheme = () => setSystemDark(mq.matches);
     applyTheme();
     mq.addEventListener('change', applyTheme);
     const offView = api.onView((payload) => {
@@ -243,6 +295,40 @@ export function App() {
       window.clearInterval(timer);
     };
   }, []);
+
+  // MCP 信息：控制 API 的端口可能晚于首屏就绪，每 5s 刷一次
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      api
+        .mcpInfo()
+        .then((info) => {
+          if (alive) setMcp(info);
+        })
+        .catch(() => {
+          if (alive) setMcp(null);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const copyMcp = useCallback(async () => {
+    const text = [mcp?.addCommand, mcp?.jsonSnippet].filter((part): part is string => !!part).join('\n\n');
+    if (!text) return;
+    if (await copyText(text)) {
+      setMcpCopied(true);
+      window.setTimeout(() => setMcpCopied(false), 1600);
+    }
+  }, [mcp]);
+
+  // 主题：auto 跟随系统（保留 matchMedia 监听），light / dark 直接固定
+  const themeMode = snapshot?.settings.ui.theme ?? 'auto';
+  const theme: 'light' | 'dark' = themeMode === 'auto' ? (systemDark ? 'dark' : 'light') : themeMode;
 
   const groups = snapshot?.groups ?? [];
   const flat = useMemo(() => groups.flatMap((group) => group.services), [groups]);
@@ -592,7 +678,7 @@ export function App() {
                   </button>
                 </div>
               ) : null}
-              {visible.map((group, groupIndex) => {
+              {visible.map((group) => {
                 const groupRunning = group.all.filter((svc) => !svc.batch && svc.state === 'running').length;
                 const realCount = group.all.filter((svc) => !svc.batch).length;
                 const isFolded = !!collapsed[group.name];
@@ -604,14 +690,15 @@ export function App() {
                       onClick={() => setCollapsed((prev) => ({ ...prev, [group.name]: !prev[group.name] }))}
                       title={isFolded ? '展开分组' : '收起分组'}
                     >
-                      <i>{String(groupIndex + 1).padStart(2, '0')}</i>
                       <span>{group.name.toUpperCase()}</span>
                       <em>
                         {groupRunning} / {realCount}
                       </em>
                       <u className="fold" aria-hidden="true">{isFolded ? '▸' : '▾'}</u>
                     </button>
-                    {isFolded ? null : group.services.map((svc) => {
+                    {isFolded ? null : (
+                      <div className="rows">
+                      {group.services.map((svc) => {
                       const isBusy = !!busy[svc.id];
                       const action: ServiceAction | null = svc.canStop ? 'stop' : svc.canStart ? 'start' : null;
                       return (
@@ -632,13 +719,18 @@ export function App() {
                             <span className="ccmd" title={svc.detail || svc.subtitle}>
                               {svc.subtitle || ''}
                             </span>
+                            {usageText(svc) ? (
+                              <span className="usg" title="CPU / 内存（含子进程）">
+                                {usageText(svc)}
+                              </span>
+                            ) : null}
                             <span className={`cst ${stateClass(svc)}`} title={stateText(svc)}>
                               <span className="dot" />
                               {stateText(svc)}
                               {!svc.batch && svc.pids && svc.pids.length ? (
-                                <em title={svc.pids.length > 1 ? `进程树：${svc.pids.join(' / ')}` : undefined}>
-                                  {svc.pids[0]}
-                                  {svc.pids.length > 1 ? ` +${svc.pids.length - 1}` : ''}
+                                <em className="pid" title={`进程树：${svc.pids.join(' / ')}`}>
+                                  pid {svc.pids[0]}
+                                  {svc.pids.length > 1 ? <i>+{svc.pids.length - 1}</i> : null}
                                 </em>
                               ) : null}
                             </span>
@@ -720,42 +812,47 @@ export function App() {
                               )}
                             </div>
                           </div>
-                          <div className="chips">
+                          <div className="procs">
                             {svc.batch ? (
-                              <small className="allmeta">
-                                {svc.detail} · {svc.members.length} 个成员
-                              </small>
+                              <div className="proc">
+                                <i className="tick" />
+                                <span className="nm2">
+                                  <b>{svc.detail}</b>
+                                  <small>{svc.members.length} 个成员</small>
+                                </span>
+                              </div>
                             ) : (svc.entries && svc.entries.length
                               ? svc.entries
                               : svc.port
-                                ? [{ port: svc.port, label: null, url: svc.url, live: true }]
+                                ? [{ port: svc.port, label: null, url: svc.url, hint: null, live: true }]
                                 : []
                             ).map((entry) => {
                               const target = entry.url || svc.url;
                               return (
-                                <button
-                                  type="button"
-                                  key={`${svc.id}:${entry.port}`}
-                                  className={`chip ${entry.live ? 'on' : ''}`}
-                                  title={
-                                    target
-                                      ? `打开 ${target}${entry.label ? `（${entry.label}）` : ''}`
-                                      : `端口 ${entry.port}`
-                                  }
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    if (target) void api.openUrl(target);
-                                    else void api.openPath(svc.projectPath ?? '');
-                                  }}
-                                >
-                                  <span className="dot" />
-                                  {entry.port}
-                                  {entry.label ? <small>{entry.label}</small> : null}
-                                  {target ? <i>↗</i> : null}
-                                </button>
+                                <div className={`proc ${entry.live ? '' : 'off'}`} key={`${svc.id}:${entry.port}`}>
+                                  <i className="tick" />
+                                  <span className="nm2">
+                                    <b>{entry.label || `:${entry.port}`}</b>
+                                    {entry.hint ? <small>{entry.hint}</small> : null}
+                                  </span>
+                                  <span className="port">:{entry.port}</span>
+                                  {target ? (
+                                    <button
+                                      type="button"
+                                      className="go"
+                                      title={`打开 ${target}`}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        if (target) void api.openUrl(target);
+                                        else void api.openPath(svc.projectPath ?? '');
+                                      }}
+                                    >
+                                      打开 ↗
+                                    </button>
+                                  ) : null}
+                                </div>
                               );
                             })}
-                            {usageText(svc) ? <span className="usg">{usageText(svc)}</span> : null}
                           </div>
                           {svc.tail && svc.tail.length ? (
                             <div className="tail" title={svc.tail.join('\n')}>
@@ -770,7 +867,9 @@ export function App() {
                           ) : null}
                         </div>
                       );
-                    })}
+                      })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -788,15 +887,6 @@ export function App() {
               <div className="apane-h">
                 <b>DevDeck 日志</b>
                 <span className="n">{appLog.length}</span>
-                <button
-                  type="button"
-                  className="mini"
-                  onClick={() => {
-                    void api.clearAppLog().then(() => setAppLog([]));
-                  }}
-                >
-                  清空
-                </button>
               </div>
               <div className="apane-b">
                 {appLog.length ? (
@@ -911,6 +1001,49 @@ export function App() {
             </div>
           ) : null}
 
+          {mcpOpen ? (
+            <div className="modal" role="dialog" aria-modal="true" onClick={() => setMcpOpen(false)}>
+              <div className="mbox mcp-box" onClick={(event) => event.stopPropagation()}>
+                <b>MCP 接入</b>
+                <p>
+                  DevDeck 在本机 {mcp?.port ? `127.0.0.1:${mcp.port}` : '127.0.0.1'} 起了控制 API，MCP server
+                  是它的瘦客户端：接上之后 Claude Code 就能直接开关服务、读日志，不用来回点面板。
+                </p>
+                <div className="mcp-row">
+                  <span className="mcp-k">Claude Code 一行接入</span>
+                  <button type="button" className="mini mcp-copy" onClick={() => void copyMcp()}>
+                    {mcpCopied ? '已复制' : '复制'}
+                  </button>
+                </div>
+                <pre className="mcp-code">{mcp?.addCommand ?? '（未找到 mcp server：先 pnpm build:mcp）'}</pre>
+                <div className="mcp-row">
+                  <span className="mcp-k">其它 MCP 客户端（JSON）</span>
+                </div>
+                <pre className="mcp-code">{mcp?.jsonSnippet ?? '—'}</pre>
+                {mcp?.tools.length ? (
+                  <div className="mcp-tools">
+                    {mcp.tools.map((tool) => (
+                      <span className="mcp-tool" key={tool}>
+                        <code>{tool}</code>
+                        <em>{mcpToolNote(tool)}</em>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <p className="mcp-note">
+                  控制文件 {mcp?.controlFile ?? '%APPDATA%\\DevDeck\\control.json'}
+                  <br />
+                  没有 MCP 时也可以直接 curl 这个 API。
+                </p>
+                <div className="mact">
+                  <button type="button" className="mini plain" onClick={() => setMcpOpen(false)}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {snapshot && !snapshot.podman.available ? (
             <div className="banner">
               <b>PODMAN</b>
@@ -934,6 +1067,10 @@ export function App() {
             </button>
             <button type="button" onClick={() => setView('settings')}>
               设置
+            </button>
+            <button type="button" className="mcp" title="MCP 接入说明" onClick={() => setMcpOpen(true)}>
+              <i className={mcp?.ready ? 'on' : ''} />
+              {mcp?.ready && mcp.port ? `MCP 已就绪 :${mcp.port}` : 'MCP 未启动'}
             </button>
             <span className="esc">ESC 关闭</span>
           </div>
@@ -1123,6 +1260,33 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
             onChange={(event) => void patch({ ui: { ...settings.ui, healthCheck: event.target.checked } })}
           />
         </label>
+
+        <h4>外观</h4>
+        <div className="opt">
+          <span className="k">
+            主题
+            <small>跟随系统会随 Windows 的深浅色切换；选「日 / 夜」就固定下来</small>
+          </span>
+          <div className="seg" role="group" aria-label="主题">
+            {(
+              [
+                ['light', '日'],
+                ['dark', '夜'],
+                ['auto', '跟随系统'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={'seg-b' + (settings.ui.theme === value ? ' on' : '')}
+                aria-pressed={settings.ui.theme === value}
+                onClick={() => void patch({ ui: { ...settings.ui, theme: value } })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <h4>全局快捷键</h4>
         <div className="opt">

@@ -478,9 +478,28 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn spawn_ticker(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(1000));
+/// 启动时间线：写 %APPDATA%\DevDeck\timeline.log，用来回答「为什么慢」
+pub fn timeline(label: &str) {
+    static BOOT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let boot = BOOT.get_or_init(std::time::Instant::now);
+    let line = format!("{}ms {label}\n", boot.elapsed().as_millis());
+    let path = config::user_data_dir().join("timeline.log");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+fn spawn_ticker(app: AppHandle, gate: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    std::thread::spawn(move || {
+        // 头几拍密一点：让首屏与 podman 结果尽快出现，之后回到 1s
+        let mut beat: u32 = 0;
+        loop {
+            if beat > 0 {
+                let wait = if beat < 16 { 120 } else { 1000 };
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            beat = beat.saturating_add(1);
         let state = app.state::<AppState>();
         let reg = state.reg.clone();
         let visible = app
@@ -494,6 +513,19 @@ fn spawn_ticker(app: AppHandle) {
             }
             Err(_) => continue,
         };
+        if beat == 2 {
+            gate.store(true, std::sync::atomic::Ordering::Relaxed);
+            timeline("首屏服务已列完，放行 MCP");
+        }
+        if beat <= 2 {
+            timeline(&format!(
+                "tick#{beat} 服务 {} 个 / 运行 {}（可见 {visible}）",
+                snap.total_count, snap.running_count
+            ));
+            if snap.podman.available {
+                timeline("podman 已有结果");
+            }
+        }
         if visible {
             let _ = app.emit("devdeck:snapshot", snap.clone());
         }
@@ -510,6 +542,7 @@ fn spawn_ticker(app: AppHandle) {
                 let _ = tray.set_icon(Some(img));
             }
         }
+        }
     });
 }
 
@@ -519,11 +552,36 @@ fn get_app_log(n: Option<usize>) -> Vec<applog::AppLogLine> {
 }
 
 #[tauri::command]
+fn get_mcp_info() -> control::McpInfo {
+    control::mcp_info()
+}
+
+#[tauri::command]
 fn clear_app_log() {
     applog::clear();
 }
 
 pub fn run() {
+    timeline("进程启动");
+    let boot = std::time::Instant::now();
+    let startup_log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let mark = {
+        let startup_log = startup_log.clone();
+        move |label: &str| {
+            let ms = boot.elapsed().as_millis();
+            if let Ok(mut s) = startup_log.lock() {
+                s.push_str(&format!("{ms}ms {label}\n"));
+            }
+        }
+    };
+    let flush = {
+        let startup_log = startup_log.clone();
+        move || {
+            if let Ok(s) = startup_log.lock() {
+                let _ = std::fs::write(config::user_data_dir().join("startup.log"), s.as_bytes());
+            }
+        }
+    };
     applog::log(format!("DevDeck {} 启动", env!("CARGO_PKG_VERSION")));
     std::panic::set_hook(Box::new(|info| {
         applog::log(format!("内部错误：{info}"));
@@ -579,11 +637,14 @@ pub fn run() {
             hide_panel,
             quit_app,
             get_app_log,
-            clear_app_log
+            clear_app_log,
+            get_mcp_info
         ])
         .setup(move |app| {
+            mark("setup 进入");
             let handle = app.handle().clone();
             build_tray(&handle)?;
+            mark("托盘就绪");
             if let Some(win) = handle.get_webview_window("panel") {
                 if restore_window_state(&win) {
                     PLACED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -596,24 +657,58 @@ pub fn run() {
                     format!("scale={scale} inner={inner:?} outer={outer:?}\n"),
                 );
             }
+            mark("窗口状态/尺寸读完");
+
+            // 先把项目和服务的清单扫出来，再亮窗口 —— 首帧就有东西可看。
+            // 扫描只读目录、认 devdeck.json，几十个项目的量级是毫秒级；
+            // 认领进程、探端口、探活、用量这些慢活全部留到首帧之后的 tick 里。
+            {
+                let t0 = std::time::Instant::now();
+                let (roots, depth) = match store.lock() {
+                    Ok(s) => (s.get().scan_roots.clone(), s.get().scan_depth),
+                    Err(_) => (Vec::new(), 2),
+                };
+                let roots: Vec<std::path::PathBuf> =
+                    roots.into_iter().map(std::path::PathBuf::from).collect();
+                let found = discovery::scan_for_projects(&roots, depth);
+                if let Ok(mut r) = reg.lock() {
+                    r.apply_discovery(&found);
+                }
+                mark(&format!(
+                    "项目扫描完 {} 个（{}ms）",
+                    found.projects.len(),
+                    t0.elapsed().as_millis()
+                ));
+            }
+
+            // 先把窗口和内容亮出来，其余（快捷键、控制 API、容器、慢活）都在后面
+            let hidden = std::env::args().any(|a| a == "--hidden");
+            if !hidden {
+                if let Some(win) = handle.get_webview_window("panel") {
+                    place_panel(&win, None);
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            mark("面板已显示");
             let hotkey = store.lock().map(|s| s.get().ui.hotkey.clone()).unwrap_or_default();
             let _ = apply_hotkey(&handle, &hotkey);
 
-            // 启动时先扫一遍项目
+
+            mark("快捷键注册完");
+            let mcp_gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            // WSL 冷启动要 7s 左右：先踢一脚，MCP/容器列表都能快一点
             {
-                let reg = reg.clone();
-                let store = store.clone();
-                std::thread::spawn(move || {
-                    let (roots, depth) = match store.lock() {
-                        Ok(s) => (s.get().scan_roots.clone(), s.get().scan_depth),
-                        Err(_) => (Vec::new(), 2),
-                    };
-                    let roots: Vec<std::path::PathBuf> = roots.into_iter().map(std::path::PathBuf::from).collect();
-                    let found = discovery::scan_for_projects(&roots, depth);
-                    if let Ok(mut r) = reg.lock() {
-                        r.apply_discovery(&found);
-                    }
-                });
+                let cfg = store.lock().map(|s| s.get().podman.clone()).unwrap_or_default();
+                if cfg.enabled {
+                    std::thread::spawn(move || {
+                        let _ = proc::silent(std::process::Command::new("wsl.exe"))
+                            .args(["-d", &cfg.distro, "-e", "true"])
+                            .output();
+                        timeline("WSL 预热返回");
+                    });
+                }
             }
 
             // 控制 API（给 MCP 用）
@@ -653,27 +748,30 @@ pub fn run() {
                     }),
                     quit: Arc::new(move || app_for_quit.exit(0)),
                 };
-                match control::start(handles) {
-                    Ok(file) => applog::log(format!("控制 API 已就绪：127.0.0.1:{}", file.port)),
-                    Err(e) => {
-                        applog::log(format!("控制 API 起不来：{e}"));
-                        eprintln!("控制 API 起不来：{e}");
+                // 等首屏把项目/服务都列出来了，再把控制 API 起来（MCP 是给外部用的，
+                // 不该跟界面抢启动那几百毫秒）
+                let gate = mcp_gate.clone();
+                std::thread::spawn(move || {
+                    while !gate.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(40));
                     }
-                }
+                    timeline("控制 API 开始启动");
+                    match control::start(handles) {
+                        Ok(file) => {
+                            timeline(&format!("控制 API 就绪 :{}", file.port));
+                            applog::log(format!("控制 API 已就绪：127.0.0.1:{}", file.port));
+                        }
+                        Err(e) => applog::log(format!("控制 API 起不来：{e}")),
+                    }
+                });
             }
 
-            // 首次运行弹面板
-            let first_run = !config::user_data_dir().join("installed.marker").exists();
-            let hidden = std::env::args().any(|a| a == "--hidden");
-            if first_run && !hidden {
-                if let Some(win) = handle.get_webview_window("panel") {
-                    place_panel(&win, None);
-                    let _ = win.show();
-                }
-            }
             let _ = std::fs::write(config::user_data_dir().join("installed.marker"), b"1");
 
-            spawn_ticker(handle.clone());
+            mark("控制 API 起来");
+            spawn_ticker(handle.clone(), mcp_gate.clone());
+            mark("ticker 已起");
+            flush();
             Ok(())
         })
         .on_window_event(|window, event| {

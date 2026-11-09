@@ -32,6 +32,26 @@ pub struct ControlFile {
     pub started_at: u64,
 }
 
+/// 当前运行中的控制 API 信息（给 UI 显示 MCP 状态用）
+static CURRENT: std::sync::OnceLock<ControlFile> = std::sync::OnceLock::new();
+
+pub fn current() -> Option<&'static ControlFile> {
+    CURRENT.get()
+}
+
+/// MCP / 控制 API 的自描述信息，前端底栏与说明弹窗用
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInfo {
+    pub ready: bool,
+    pub port: Option<u16>,
+    pub control_file: String,
+    pub server_path: String,
+    pub add_command: String,
+    pub json_snippet: String,
+    pub tools: Vec<String>,
+}
+
 pub fn new_token() -> String {
     let mut rng = rand::thread_rng();
     (0..48).map(|_| format!("{:x}", rng.gen_range(0u8..16))).collect()
@@ -95,6 +115,13 @@ pub fn start(handles: Handles) -> std::io::Result<ControlFile> {
         started_at: crate::registry::now_ms(),
     };
     let _ = crate::config::write_json(&user_data_dir().join("control.json"), &file);
+    let _ = CURRENT.set(ControlFile {
+        port: file.port,
+        token: file.token.clone(),
+        pid: file.pid,
+        version: file.version.clone(),
+        started_at: file.started_at,
+    });
 
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
@@ -239,4 +266,51 @@ mod tests {
         assert_eq!(merged["scanDepth"], 2);
         assert_eq!(merged["scanRoots"], json!(["b", "c"]));
     }
+}
+
+/// 给前端用的 MCP 信息。server_path 是打包后的 resources/mcp/server.cjs，
+/// 开发态回退到仓库里的 dist/mcp/server.cjs。
+pub fn mcp_info() -> McpInfo {
+    let server_path = mcp_server_path();
+    let control_file = user_data_dir().join("control.json").display().to_string();
+    let add_command = format!("claude mcp add devdeck -- node \"{server_path}\"");
+    let json_snippet = format!(
+        "{{\n  \"mcpServers\": {{\n    \"devdeck\": {{ \"command\": \"node\", \"args\": [\"{server_path}\"] }}\n  }}\n}}"
+    );
+    let tools = vec![
+        "devdeck_overview".to_string(),
+        "devdeck_start".to_string(),
+        "devdeck_stop".to_string(),
+        "devdeck_restart".to_string(),
+        "devdeck_logs".to_string(),
+        "devdeck_refresh".to_string(),
+        "devdeck_open_panel".to_string(),
+        "devdeck_config".to_string(),
+    ];
+    McpInfo {
+        ready: CURRENT.get().is_some(),
+        port: CURRENT.get().map(|c| c.port),
+        control_file,
+        server_path,
+        add_command,
+        json_snippet,
+        tools,
+    }
+}
+
+fn mcp_server_path() -> String {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    // 安装态：<安装目录>\resources\mcp\server.cjs
+    let installed = dir.join("resources").join("mcp").join("server.cjs");
+    if installed.exists() {
+        return installed.display().to_string();
+    }
+    // 开发态：仓库 dist/mcp/server.cjs
+    let dev = dir
+        .ancestors()
+        .map(|p| p.join("dist").join("mcp").join("server.cjs"))
+        .find(|p| p.exists());
+    dev.map(|p| p.display().to_string())
+        .unwrap_or_else(|| installed.display().to_string())
 }

@@ -6,8 +6,8 @@
 }
 
 :root {
-  --sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Source Han Sans SC", "Segoe UI", system-ui, sans-serif;
+  --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
 }
 
 html,
@@ -23,12 +23,23 @@ body,
   user-select: none;
 }
 
+/* 原生控件不继承字体：显式拿继承值，保证全站一套字 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
 .panel {
+  --slab-head: #111110;
+  --slab-head-fg: #FFFFFF;
   --paper: #ffffff;
   --ink: #111110;
   --hair: #d6d5d0;
   --mut: #6e6e68;
   --red: #c4211a;
+  --sel: #111110;
   --hot: #f5f5f2;
   --sidetitle: #f3f3f0;
   --sidelog: #ffffff;
@@ -48,6 +59,7 @@ body,
   --hair: #2e2e28;
   --mut: #9d9d94;
   --red: #e8402f;
+  --sel: #EFEEE8;
   --hot: #1c1c18;
   --sidetitle: #0b0b09;
   --sidelog: #0e0e0c;
@@ -282,13 +294,6 @@ body,
 .grp.folded {
   padding-bottom: 4px;
 }
-.sec i {
-  font-family: var(--mono);
-  font-style: normal;
-  font-size: 11px;
-  color: var(--red);
-  letter-spacing: 0.04em;
-}
 .sec span {
   font-size: 11px;
   font-weight: 700;
@@ -417,83 +422,6 @@ body,
 .row .st.blocked .dot {
   background: transparent;
   border: 2px solid #c98a12;
-}
-.row.hot {
-  background: var(--ink);
-  color: var(--paper);
-}
-.row.hot .nm small,
-.row.hot .nm .allmeta,
-.row.hot .st .usg {
-  color: rgba(255, 255, 255, 0.62);
-}
-.panel.dark .row.hot .nm small,
-.panel.dark .row.hot .nm .allmeta,
-.panel.dark .row.hot .st .usg {
-  color: rgba(0, 0, 0, 0.55);
-}
-.row.hot .st {
-  border-left-color: rgba(255, 255, 255, 0.22);
-  color: var(--paper);
-}
-.panel.dark .row.hot .st {
-  border-left-color: rgba(0, 0, 0, 0.2);
-  color: var(--ink);
-}
-.row.hot .au {
-  border-left-color: rgba(255, 255, 255, 0.22);
-}
-.row.hot .ln {
-  color: #ff8a7a;
-}
-.row.hot .auto {
-  border-color: rgba(255, 255, 255, 0.4);
-  color: rgba(255, 255, 255, 0.75);
-}
-.panel.dark .row.hot .auto {
-  border-color: rgba(0, 0, 0, 0.35);
-  color: rgba(0, 0, 0, 0.7);
-}
-.row.hot .act {
-  color: var(--paper);
-}
-.row.hot .act.stop {
-  color: #ff8a7a;
-}
-.row.hot .act:hover,
-.row.hot .act:focus-visible {
-  background: var(--paper);
-  color: var(--ink);
-}
-.row.hot .act.stop:hover,
-.row.hot .act.stop:focus-visible {
-  background: var(--red);
-  color: #fff;
-}
-.row.hot .ctl {
-  border-left-color: rgba(255, 255, 255, 0.22);
-}
-.row.hot .nol {
-  color: rgba(255, 255, 255, 0.45);
-}
-.panel.dark .row.hot .act {
-  color: var(--ink);
-}
-.panel.dark .row.hot .act.stop {
-  color: #b31d12;
-}
-.panel.dark .row.hot .nol {
-  color: rgba(0, 0, 0, 0.45);
-}
-.row.hot .auto.on {
-  background: var(--paper);
-  border-color: var(--paper);
-  color: var(--ink);
-}
-.panel.dark .row.hot .auto.on {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
 }
 .row:focus-visible {
   outline: 2px solid var(--red);
@@ -681,7 +609,7 @@ body,
 .foot {
   border-top: 2px solid var(--ink);
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr auto;
+  grid-template-columns: 1fr 1fr 1fr auto auto;
   align-items: stretch;
   margin-top: auto;
   flex: none;
@@ -693,6 +621,11 @@ body,
   width: 133px;
   padding-left: 0;
   justify-content: center;
+}
+/* MCP 徽标按内容宽，别被三个按钮的等宽规则拉长 */
+.panel.wide .foot > button.mcp {
+  width: auto;
+  padding-left: 12px;
 }
 .panel.wide .foot .lg {
   font-family: var(--mono);
@@ -775,6 +708,32 @@ body,
   color: var(--mut);
   margin-top: 2px;
   line-height: 1.45;
+}
+/* 外观：日 / 夜 / 跟随系统 —— 分段按钮，当前项实心 */
+.seg {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.seg-b {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  background: none;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.seg-b:hover {
+  background: var(--hot);
+}
+.seg-b.on {
+  background: var(--ink);
+  color: var(--paper);
 }
 .hotkey {
   font: 600 11.5px var(--mono);
@@ -1119,47 +1078,6 @@ body,
   gap: 8px;
 }
 
-/* ── 夜间模式选中行 ──────────────────────────────────────────────
-   暗底上做「整条反白」会像另一个主题漏进来（浅底深字，和周围全反）。
-   暗色下改成「抬起来的一格」：深灰底 + 细描边 + 左侧红条，字仍亮。 */
-.panel.dark .row.hot {
-  background: #2A2A23;
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px #3B3B31;
-}
-.panel.dark .row.hot .nm {
-  box-shadow: inset 3px 0 0 var(--ink);
-}
-.panel.dark .row.hot .nm small,
-.panel.dark .row.hot .nm .allmeta,
-.panel.dark .row.hot .st .usg {
-  color: var(--mut);
-}
-.panel.dark .row.hot .st {
-  color: var(--ink);
-  border-left-color: var(--hair);
-}
-.panel.dark .row.hot .au,
-.panel.dark .row.hot .ctl {
-  border-left-color: var(--hair);
-}
-.panel.dark .row.hot .ln {
-  color: #ff9d8f;
-}
-.panel.dark .row.hot .auto {
-  border-color: #4A4A40;
-  color: var(--mut);
-}
-.panel.dark .row.hot .act {
-  color: var(--ink);
-}
-.panel.dark .row.hot .act.stop {
-  color: #ff8a7a;
-}
-.panel.dark .row.hot .nol {
-  color: var(--mut);
-}
-
 /* ── 列表最后一列：最近 3 行输出 ────────────────────────────────
    一行的信息密度已经很高，这列是「扫一眼知道它在说什么」，
    所以字号压到 9.5px、等宽、三行封顶，超出直接省略。 */
@@ -1195,21 +1113,6 @@ body,
 .panel.dark .row.live:not(.hot) .tail {
   color: #8FA894;
 }
-.row.hot .tail {
-  color: rgba(255, 255, 255, 0.58);
-  border-left-color: rgba(255, 255, 255, 0.22);
-}
-.row.hot .tail .nil {
-  color: rgba(255, 255, 255, 0.28);
-}
-.panel.dark .row.hot .tail {
-  color: #B9B8AE;
-  border-left-color: var(--hair);
-}
-.panel.dark .row.hot .tail .nil {
-  color: #4A4A40;
-}
-
 /* 窗口窄的时候让位给名字：这一列先藏起来 */
 @media (max-width: 1180px) {
   .row {
@@ -1287,7 +1190,7 @@ body,
 /* ── 端口筹码卡片（方案 2） ───────────────────────────────── */
 .row { display: block; padding: 0; }
 .row .chd { display: flex; align-items: center; gap: 8px; padding: 7px 10px 0; min-width: 0; }
-.row .cname { font: 700 13px/1.25 inherit; letter-spacing: .01em; white-space: nowrap; }
+.row .cname { font: 700 13px/1.25 var(--sans); letter-spacing: .01em; white-space: nowrap; }
 .row .ccmd {
   font: 500 11.5px/1.25 var(--mono); color: var(--mut);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto;
@@ -1312,7 +1215,7 @@ body,
 .row .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--mut); flex: 0 0 auto; }
 .row .chip.on { border-color: var(--live-edge); }
 .row .chip.on .dot { background: #17a34a; }
-.row .chip small { font: 500 11px/1 inherit; color: var(--mut); font-style: normal; letter-spacing: .02em; }
+.row .chip small { font: 500 11px/1 var(--sans); color: var(--mut); font-style: normal; letter-spacing: .02em; }
 .row .chip:hover small { color: var(--paper); opacity: .8; }
 .row .chip i { font-style: normal; color: var(--red); }
 .row .chips .usg { margin-left: auto; font: 500 11px/1 var(--mono); color: var(--mut); }
@@ -1322,17 +1225,6 @@ body,
 }
 .row.live { box-shadow: inset 3px 0 0 var(--live-edge); }
 .row.live:not(.hot) { background: var(--live-bg); }
-.row.hot { background: var(--ink); color: var(--paper); }
-.row.hot .cname, .row.hot .cst { color: var(--paper); }
-.row.hot .ccmd, .row.hot .cst em, .row.hot .tail, .row.hot .chips .usg, .row.hot .chip small { color: rgba(255, 255, 255, .68); }
-.row.hot .chip { border-color: rgba(255, 255, 255, .55); color: var(--paper); }
-.row.hot .chip:hover { background: var(--paper); color: var(--ink); }
-.panel.dark .row.hot { background: #2A2A23; color: var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
-.panel.dark .row.hot .cname, .panel.dark .row.hot .cst { color: var(--ink); }
-.panel.dark .row.hot .ccmd, .panel.dark .row.hot .cst em,
-.panel.dark .row.hot .tail, .panel.dark .row.hot .chips .usg,
-.panel.dark .row.hot .chip small { color: var(--mut); }
-.panel.dark .row.hot .chip { border-color: var(--mut); color: var(--ink); }
 
 
 /* ── 三栏：左列（服务列表 + 左下 DEVDECK 日志）/ 拖拽条 / 右侧输出 ── */
@@ -1431,3 +1323,488 @@ body,
 .foot { display: flex; align-items: center; gap: 16px; padding: 0 14px; }
 .foot button { flex: 0 0 auto; padding: 0 2px; }
 .foot .esc { margin-left: auto; }
+
+/* 分组 = 项目容器：抬头成一条带，成员缩进在有导轨的区里 */
+.grp {
+  border-top: 2px solid var(--ink);
+}
+.grp:first-child {
+  border-top: 2px solid var(--ink);
+}
+.grp .sec {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 38px;
+  padding: 0 12px;
+  background: var(--hot);
+  border-bottom: 1px solid var(--hair);
+}
+.grp .sec span {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+.grp .sec em {
+  margin-left: auto;
+  font: 600 11px var(--mono);
+  color: var(--mut);
+}
+.rows {
+  position: relative;
+}
+.rows::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--hair);
+}
+.rows .row {
+  padding-left: 18px;
+  border-bottom: 1px solid var(--hair);
+}
+.rows .row:last-child {
+  border-bottom: 0;
+}
+.panel.dark .grp .sec {
+  background: #24241D;
+}
+.panel.dark .grp {
+  border-top-color: var(--ink);
+}
+
+/* ===== 方向三：脚本小节（每个脚本一张 slab，端口/进程单行列出） ===== */
+.grp {
+  border-top: 1px solid var(--hair);
+}
+.grp:first-child {
+  border-top: 0;
+}
+.grp .sec {
+  height: 28px;
+  padding: 0 14px;
+  background: none;
+  border-bottom: 0;
+  gap: 8px;
+}
+.grp .sec span {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: var(--mut);
+}
+.grp .sec em {
+  margin-left: auto;
+  font: 600 11px var(--mono);
+  color: var(--mut);
+}
+.rows {
+  padding: 7px 12px 8px;
+}
+.rows::before {
+  display: none;
+}
+.rows .row {
+  margin: 0 0 7px;
+  padding: 0;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--paper);
+}
+.rows .row:last-child {
+  border-bottom: 1px solid var(--ink);
+  margin-bottom: 0;
+}
+.rows .row.live {
+  border-color: #1F6E45;
+  box-shadow: none;
+  background: var(--paper);
+}
+.panel.dark .rows .row.live {
+  border-color: #3E8F63;
+}
+.rows .row .chd {
+  padding: 7px 10px;
+  background: var(--ink);
+  color: var(--paper);
+  gap: 9px;
+}
+.rows .row.live .chd {
+  background: #1F6E45;
+  color: #fff;
+}
+.panel.dark .rows .row.live .chd {
+  background: #1B5B3A;
+}
+.rows .row .cname {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.rows .row .ccmd {
+  font: 500 11.5px var(--mono);
+  opacity: 0.9;
+  color: inherit;
+  max-width: 46%;
+}
+.rows .row .cst {
+  margin-left: auto;
+  font: 700 11.5px var(--mono);
+  letter-spacing: 0.04em;
+  color: inherit;
+  gap: 6px;
+}
+.rows .row .cst .dot {
+  box-shadow: none;
+}
+.rows .row .cst em {
+  font-style: normal;
+  opacity: 0.75;
+}
+.rows .row .au {
+  gap: 4px;
+}
+.rows .row .auto {
+  border-color: currentColor;
+  color: inherit;
+  opacity: 0.75;
+}
+.rows .row .auto.on {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--paper);
+  opacity: 1;
+}
+.rows .row .act {
+  min-width: 62px;
+  padding: 0 9px;
+  height: 24px;
+  border: 1px solid currentColor;
+  color: inherit;
+  background: none;
+  font: 700 11.5px var(--mono);
+  border-radius: 2px;
+}
+.rows .row .act:hover {
+  background: currentColor;
+  filter: invert(1);
+}
+.rows .row .act:disabled {
+  opacity: 0.5;
+}
+.rows .row .nol {
+  color: inherit;
+  opacity: 0.6;
+}
+.procs {
+  padding: 4px 10px 6px;
+}
+.proc {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 26px;
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--hair);
+}
+.proc:last-child {
+  border-bottom: 0;
+}
+.proc .tick {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #17a34a;
+  margin-left: 2px;
+}
+.panel.dark .proc .tick {
+  background: #4fbf7a;
+}
+.proc.off .tick {
+  background: #b7b6ae;
+  box-shadow: none;
+}
+.proc .nm2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.proc .nm2 b {
+  font: 600 12px var(--mono);
+  color: var(--ink);
+}
+.proc .nm2 small {
+  font: 500 11.5px var(--mono);
+  color: var(--mut);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proc .port {
+  margin-left: auto;
+  font: 600 11.5px var(--mono);
+  color: var(--mut);
+}
+.proc .go {
+  flex: none;
+  border: 1px solid var(--hair);
+  background: none;
+  color: var(--ink);
+  font: 600 11.5px var(--mono);
+  padding: 3px 7px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.proc .go:hover {
+  border-color: var(--ink);
+  background: var(--hot);
+}
+.usgline {
+  padding: 3px 0 0 18px;
+  font: 500 11px var(--mono);
+  color: var(--mut);
+}
+.rows .row .tail {
+  padding: 4px 10px 7px 19px;
+  border-top: 1px solid var(--hair);
+}
+
+/* slab 头部配色（--ink 是文字色，不能拿来当背景） */
+.rows .row .chd {
+  background: var(--slab-head);
+  color: var(--slab-head-fg);
+}
+.rows .row.live .chd {
+  background: #1F6E45;
+  color: #fff;
+}
+.panel.dark {
+  --slab-head: #EFEEE8;
+  --slab-head-fg: #121210;
+}
+.panel.dark .rows .row.live .chd {
+  background: #1B5B3A;
+  color: #fff;
+}
+.panel.dark .rows .row .auto.on {
+  background: var(--slab-head-fg);
+  color: var(--slab-head);
+  border-color: var(--slab-head-fg);
+}
+/* 头部文字永远跟随 slab 头部前景色（旧 hot 规则会把它改成 paper 深色） */
+.rows .row .chd .cname,
+.rows .row .chd .ccmd,
+.rows .row .chd .cst,
+.rows .row .chd .cst em {
+  color: var(--slab-head-fg);
+  opacity: 1;
+}
+.rows .row .chd .ccmd {
+  opacity: 0.85;
+}
+.rows .row.live .chd .cname,
+.rows .row.live .chd .ccmd,
+.rows .row.live .chd .cst {
+  color: #fff;
+}
+/* 选中：只留一圈高亮，outline 落在卡片外侧的纸面上，
+   不会被黑色 / 运行中绿色的头部条吃掉，明暗两套都清楚。 */
+.rows .row.hot {
+  outline: 2px solid var(--sel);
+  outline-offset: 1px;
+}
+/* —— 反馈四连修 —— */
+/* 1) 未启动（非运行）slab 头部：暗色里也要是暗条，不再用浅底 */
+.panel.dark {
+  --slab-head: #24241D;
+  --slab-head-fg: #EFEEE8;
+}
+.panel.dark .rows .row .chd {
+  background: var(--slab-head);
+  color: var(--slab-head-fg);
+}
+.grp .sec {
+  gap: 13px;
+  padding: 0 14px;
+}
+.grp .sec span {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--red);
+}
+.grp .sec em {
+  margin-left: auto;
+  letter-spacing: 0.06em;
+}
+/* 3) 头部右侧 cpu/内存 */
+.rows .row .chd .usg {
+  margin-left: auto;
+  font: 500 11px var(--mono);
+  color: inherit;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+.rows .row .chd .cst {
+  margin-left: 10px;
+}
+/* 4) 底部日志只留一条横线 */
+.hbar {
+  border-top: 0;
+  border-bottom: 1px solid var(--hair);
+}
+/* cpu/内存：跟在脚本名后面靠右，状态之前，不再单起一行 */
+.rows .row .chd .usg {
+  margin-left: auto;
+  padding: 0 2px;
+  font: 500 11px var(--mono);
+  letter-spacing: 0.02em;
+  color: inherit;
+  opacity: 0.62;
+  white-space: nowrap;
+}
+.rows .row .chd .cst {
+  margin-left: 12px;
+}
+/* pid 与 +N 徽标 */
+.rows .row .chd .pid {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 500 11px var(--mono);
+  font-style: normal;
+  letter-spacing: 0.02em;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.rows .row .chd .pid i {
+  display: inline-block;
+  min-width: 15px;
+  padding: 1px 3px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  font-style: normal;
+  font-size: 9.5px;
+  line-height: 1.15;
+  text-align: center;
+  opacity: 0.85;
+}
+.grp .sec {
+  gap: 13px;
+  padding: 0 14px 0 15px;
+}
+.grp .sec span {
+  margin-right: auto;
+}
+
+/* ── 底栏 MCP 状态 ──────────────────────────────────────────── */
+.foot .mcp {
+  gap: 6px;
+  font-family: var(--mono);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--mut);
+  white-space: nowrap;
+}
+.foot .mcp i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mut);
+  flex: none;
+}
+.foot .mcp i.on {
+  background: #1F6E45;
+}
+.panel.dark .foot .mcp i.on {
+  background: #4FBF7A;
+}
+
+/* ── MCP 接入说明弹窗 ───────────────────────────────────────── */
+.mbox.mcp-box {
+  width: min(560px, 100%);
+  max-width: 560px;
+  max-height: 100%;
+  overflow: auto;
+}
+.mcp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+.mcp-k {
+  font: 700 10.5px/1 var(--sans);
+  letter-spacing: 0.12em;
+  color: var(--mut);
+}
+.mcp-code {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  background: var(--hot);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+}
+.mcp-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 14px;
+  margin-top: 12px;
+}
+.mcp-tool {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--hair);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+.mcp-tool code {
+  font: inherit;
+}
+.mcp-tool em {
+  font: 400 10.5px/1.5 var(--sans);
+  font-style: normal;
+  color: var(--mut);
+  white-space: nowrap;
+}
+.mbox p.mcp-note {
+  margin: 14px 0 0;
+  font: 400 10.5px/1.7 var(--mono);
+  color: var(--mut);
+  overflow-wrap: anywhere;
+}
+
+/* 首屏之后那些慢活（认领、探活、容器、用量）还在跑的时候，
+   只在这一处小小地呼吸，不做全屏遮罩。 */
+@keyframes dd-pulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.row.starting .dot,
+.row.starting .proc .tick,
+.row .st .dot.wait {
+  animation: dd-pulse 1.05s ease-in-out infinite;
+}
+.row .act.busy {
+  color: var(--mut);
+  letter-spacing: 0.06em;
+}

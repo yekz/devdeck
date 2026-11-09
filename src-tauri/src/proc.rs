@@ -24,7 +24,7 @@ pub fn probe_host(host: &str, port: u16) -> bool {
     let Ok(ip) = host.parse::<IpAddr>() else {
         return false;
     };
-    TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(400)).is_ok()
+    TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(120)).is_ok()
 }
 
 /// 端口是否有服务在监听：IPv4 或 IPv6 回环任一可连即算在跑。
@@ -333,6 +333,35 @@ pub struct Usage {
 }
 
 #[cfg(windows)]
+/// 一次性把全系统的 pid 抓出来（Toolhelp 快照，约 5ms）。
+/// tick 里存一份，代替每个服务都去 spawn 一次 tasklist。
+pub fn pid_set() -> std::collections::HashSet<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+
+    let mut out = std::collections::HashSet::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                out.insert(entry.th32ProcessID);
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
 pub fn descendants(root: u32) -> Vec<u32> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
