@@ -17,6 +17,12 @@ pub struct ServiceView {
     pub url: Option<String>,
     pub subtitle: String,
     pub status: String,
+    /// 瞬时探活 / 认领 / 重启提示（区别于右栏稳定的 status 标签）
+    #[serde(default)]
+    pub probe: String,
+    /// 该服务落盘日志文件的绝对路径（前端「日志文件」按钮可用）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logs_path: Option<String>,
     pub detail: String,
     pub can_start: bool,
     pub can_stop: bool,

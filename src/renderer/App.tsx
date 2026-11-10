@@ -247,9 +247,9 @@ export function App() {
     return saved !== null && Number.isFinite(n) && n >= 96 ? Math.min(n, 460) : 190;
   });
   const [sideOpen, setSideOpen] = useState(true);
-  const dragRef = useRef<'v' | 'h' | null>(null);
   const [appLog, setAppLog] = useState<AppLogLine[]>([]);
-  const [sideTab, setSideTab] = useState<'svc' | 'app'>('app');
+  const [apCollapsed, setApCollapsed] = useState(false);
+  const [winW, setWinW] = useState(() => (typeof window === 'undefined' ? 1200 : window.innerWidth));
   const vDrag = useRef(false);
   const hDrag = useRef(false);
 
@@ -278,6 +278,13 @@ export function App() {
     window.localStorage.setItem('devdeck.appH', String(appH));
   }, [appH]);
 
+  // 窄窗口时把列表列让出一部分给日志列，别让日志文字被压成一列竖排（C1）。
+  useEffect(() => {
+    const onResize = () => setWinW(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   const searchRef = useRef<HTMLInputElement | null>(null);
   const pickedOnce = useRef(false);
   const selectedRef = useRef<string | null>(null);
@@ -288,23 +295,34 @@ export function App() {
 
   selectedRef.current = selected;
 
+  // 提示条：同一条消息连点时旧定时器不该把它提前清掉（以前只靠文字比对兜，重复点就闪）
+  const toastTimer = useRef<number | undefined>(undefined);
   const showToast = useCallback((text: string, bad = false) => {
     setToast({ text, bad });
-    window.setTimeout(() => setToast((current) => (current && current.text === text ? null : current)), 3800);
+    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = undefined;
+      setToast(null);
+    }, 3800);
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
   }, []);
 
   // 快照 / 主题 / 主进程视图指令
   useEffect(() => {
     let alive = true;
     // 首帧可能比扫描先到（webview 先加载、setup 还在扫目录）：
-    // 拿到空快照就每 120ms 再问一次，直到真有服务或 2.5s 超时。
+    // 拿到空快照就每 120ms 再问一次，直到真有服务或 ~5s 超时。
+    // 以前只重试 2.4s，项目多/机器慢的时候首屏就一直是空的，得手动点刷新。
     let tries = 0;
     let retry = 0;
     const pull = () => {
       api.snapshot().then((next) => {
         if (!alive) return;
         setSnapshot(next);
-        if (!next.groups.length && tries < 20) {
+        if (!next.groups.length && tries < 40) {
           tries += 1;
           retry = window.setTimeout(pull, 120);
         }
@@ -312,10 +330,10 @@ export function App() {
     };
     pull();
     const offSnapshot = api.onSnapshot((next) => setSnapshot(next));
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const applyTheme = () => setSystemDark(mq.matches);
-    applyTheme();
-    mq.addEventListener('change', applyTheme);
+    // 主题跟随统一走 api.onTheme（内部监听 prefers-color-scheme），不再自己再挂一份
+    // matchMedia——以前 onTheme 有实现却没人用，这里各挂一套监听会重复触发（C4）。
+    void api.theme().then((t) => setSystemDark(t === 'dark'));
+    const offTheme = api.onTheme((t) => setSystemDark(t === 'dark'));
     const offView = api.onView((payload) => {
       setView(payload.view);
       if (payload.serviceId) setSelected(payload.serviceId);
@@ -325,7 +343,7 @@ export function App() {
       alive = false;
       window.clearTimeout(retry);
       offSnapshot();
-      mq.removeEventListener('change', applyTheme);
+      offTheme();
       offView();
       window.clearInterval(timer);
     };
@@ -403,19 +421,24 @@ export function App() {
     api.panelResize(wide);
   }, [wide]);
 
-  // 刚打开面板时：优先选中一个正在运行的服务，这样右边直接有日志可看
+  // 刚打开面板时替你选中一个服务，右侧立刻有内容。
+  // 以前这里是两套几乎一样的自动选中（pickedOnce + autoPicked），互相 setSelected 打架：
+  // 合并成一处——优先正在运行的，其次第一条 command，都没有就选第一条。
   useEffect(() => {
-    if (pickedOnce.current || !snapshot) return;
+    if (!snapshot || pickedOnce.current) return;
+    const all = snapshot.groups.flatMap((g) => g.services);
+    if (!all.length) return;
     if (selected) {
       pickedOnce.current = true;
       return;
     }
-    const running = flat.find((svc) => svc.state === 'running' && !svc.batch);
-    if (running) {
-      pickedOnce.current = true;
-      setSelected(running.id);
-    }
-  }, [snapshot, flat, selected]);
+    pickedOnce.current = true;
+    const pick =
+      all.find((svc) => svc.state === 'running') ??
+      all.find((svc) => svc.kind === 'command') ??
+      all[0];
+    if (pick) setSelected(pick.id);
+  }, [snapshot, selected]);
 
   // 选中项消失（项目被移除）时收起
   useEffect(() => {
@@ -427,16 +450,19 @@ export function App() {
     if (selected) setSideOpen(true);
   }, [selected]);
 
-  // DevDeck 自己的日志：没选中服务时右侧就是它
+  // DevDeck 自己的日志：没选中服务时右侧就是它。
+  // 面板收起（窗口隐藏、用户在看别的）时不再轮询，省 IPC 和电。
   useEffect(() => {
     let alive = true;
-    const pull = () =>
+    const pull = () => {
+      if (document.visibilityState !== 'visible') return;
       api
         .appLog(400)
         .then((lines) => alive && setAppLog(lines))
         .catch(() => undefined);
+    };
     void pull();
-    const timer = window.setInterval(pull, 1500);
+    const timer = window.setInterval(pull, 2000);
     return () => {
       alive = false;
       window.clearInterval(timer);
@@ -452,6 +478,7 @@ export function App() {
     const ids = memberViews.map((m) => m.id);
     let alive = true;
     const pull = () => {
+      if (document.visibilityState !== 'visible') return;
       void Promise.all(
         ids.map((id) =>
           api
@@ -471,16 +498,7 @@ export function App() {
     };
   }, [selected, current?.batch, memberViews.map((m) => m.id).join('|')]);
 
-  // 打开面板先替你选中一个：优先运行中的，其次第一条命令服务（这样右侧立刻有内容）
-  const autoPicked = useRef(false);
-  useEffect(() => {
-    if (autoPicked.current || selected || !snapshot) return;
-    const all = snapshot.groups.flatMap((g) => g.services);
-    if (!all.length) return;
-    autoPicked.current = true;
-    const pick = all.find((svc) => svc.state === 'running') ?? all.find((svc) => svc.kind === 'command');
-    if (pick) setSelected(pick.id);
-  }, [snapshot, selected]);
+  // 打开面板先替你选中一个的逻辑已经合并到上面（原先这里有第二套 autoPicked，会和它对抢）
 
   // 记一笔「第一条服务画出来」的时刻，方便量启动（window.__dd 里能读）
   useEffect(() => {
@@ -502,14 +520,14 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [snapshot]);
 
-  // 兜底：万一扫描出 0 个项目（配置为空/全被删），2.5s 后也得让骨架退场
+  // 兜底：万一扫描出 0 个项目（配置为空/全被删），5s 后也得让骨架退场
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const boot = document.getElementById('boot');
       if (!boot) return;
       boot.classList.add('gone');
       window.setTimeout(() => boot.remove(), 200);
-    }, 2500);
+    }, 5000);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -521,20 +539,22 @@ export function App() {
     box.scrollTop = box.scrollHeight;
   }, [appLog]);
 
-  // 日志跟随：选中就立刻拉一次，之后 1.2s 拉一次（认领来的进程只能这样拿到最新）
+  // 日志跟随：选中就立刻拉一次，之后 1.2s 拉一次（认领来的进程只能这样拿到最新）。
+  // 面板收起时不拉：以前窗口藏起来照样每 1.2s 打一次 IPC。
   useEffect(() => {
     api.follow(selected);
     setLogs([]);
     if (!selected) return;
     let alive = true;
     const pull = () => {
+      if (document.visibilityState !== 'visible') return;
       api.logs(selected, 400).then((lines) => {
         if (!alive) return;
         setLogs((prev) => (lines.length || !prev.length ? lines : prev));
       });
     };
     pull();
-    const timer = window.setInterval(pull, 1200);
+    const timer = window.setInterval(pull, 1500);
     return () => {
       alive = false;
       window.clearInterval(timer);
@@ -610,6 +630,25 @@ export function App() {
     showToast('已重新扫描');
   }, [showToast]);
 
+  // 全部启动 / 全部停止：只操作真实服务（跳过批量行，否则会把成员启停两遍）。
+  const runAll = useCallback(
+    async (action: 'start' | 'stop') => {
+      const targets = flat.filter((svc) => {
+        if (svc.batch || svc.state === 'blocked') return false;
+        return action === 'start' ? svc.canStart : svc.canStop;
+      });
+      if (!targets.length) {
+        showToast(action === 'start' ? '没有可启动的服务' : '没有可停止的服务');
+        return;
+      }
+      await Promise.all(targets.map((svc) => api.act(svc.id, action)));
+      const fresh = await api.snapshot();
+      setSnapshot(fresh);
+      showToast(action === 'start' ? `已启动 ${targets.length} 个服务` : `已停止 ${targets.length} 个服务`);
+    },
+    [flat, showToast],
+  );
+
   // 键盘
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -682,6 +721,8 @@ export function App() {
   const hasError = flat.some((svc) => svc.state === 'error');
   const running = snapshot?.runningCount ?? 0;
   const total = snapshot?.totalCount ?? 0;
+  // 窗口窄时给日志列留至少 260px，避免文字逐字换行成竖排（C1）。
+  const effectiveListW = Math.max(280, Math.min(listW, winW - 6 - 260));
 
   return (
     <div className={`panel ${theme === 'dark' ? 'dark' : ''} ${wide ? 'wide' : ''}`}>
@@ -730,14 +771,25 @@ export function App() {
               onClick={() => setOnlyRunning((v) => !v)}
               title="只看正在运行的服务"
             >
-              只看运行中{onlyRunning ? ' ✕' : ''}
+              只看运行中{onlyRunning ? ' · 已开' : ''}
             </button>
+            <span className="bulk">
+              <button type="button" className="bulkbtn" title="启动所有当前可启动的服务" onClick={() => void runAll('start')}>
+                ▶ 全部启动
+              </button>
+              <button type="button" className="bulkbtn danger" title="停止所有正在运行的服务" onClick={() => void runAll('stop')}>
+                ■ 全部停止
+              </button>
+            </span>
             <span className="cnt" title="运行中 / 已登记">
               {running}/{total}
             </span>
           </div>
 
-          <div className="split" style={{ gridTemplateColumns: `${listW}px 6px minmax(0, 1fr)` }}>
+          <div
+            className={`split ${sideOpen ? '' : 'no-side'}`}
+            style={{ gridTemplateColumns: `minmax(0, ${effectiveListW}px) 6px minmax(0, 1fr)` }}
+          >
             <div className="col-l">
             <div className="list">
               {flat.length > 0 && visible.length === 0 ? (
@@ -771,18 +823,26 @@ export function App() {
                       {group.services.map((svc) => {
                       const isBusy = !!busy[svc.id];
                       const action: ServiceAction | null = svc.canStop ? 'stop' : svc.canStart ? 'start' : null;
+                      // 报错优先于「运行中」的绿色：状态是 error、有 errorLine、或最近日志里
+                      // 出现 error/ERR!/failed，都要让这一行显出错色，不能被 live 盖过去（B2）。
+                      const fault =
+                        svc.state === 'error' ||
+                        !!svc.errorLine ||
+                        (svc.tail ?? []).some((l) => /error|ERR!|failed/i.test(l));
                       return (
                         <div
                           key={svc.id}
                           className={`row ${selected === svc.id ? 'hot' : ''} ${svc.batch ? 'batch' : ''} ${
                             svc.parent ? 'member' : ''
-                          } ${svc.state === 'running' ? 'live' : ''}`}
+                          } ${svc.state === 'running' ? 'live' : ''} ${fault ? 'fault' : ''} ${
+                            svc.stale ? 'stale' : ''
+                          }`}
                           onClick={() => setSelected((prev) => (prev === svc.id ? null : svc.id))}
                           onDoubleClick={() => {
                             if (svc.url) void api.openUrl(svc.url);
                             else if (svc.projectPath) void api.openPath(svc.projectPath);
                           }}
-                          title={`${svc.detail || svc.status}\n${svc.projectPath ?? ''}`}
+                          title={`${svc.detail || svc.status || svc.probe || ''}\n${svc.projectPath ?? ''}`}
                         >
                           <div className="chd">
                             <b className="cname">{svc.name}</b>
@@ -798,6 +858,9 @@ export function App() {
                               <span className="dot" />
                               {/* 运行中不用再写字：绿头 + 绿点已经说清楚了 */}
                               {svc.state === 'running' ? null : stateText(svc)}
+                              {fault ? <span className="fault-flag">报错</span> : null}
+                              {svc.stale ? <span className="stale-badge">旧</span> : null}
+                              {svc.probe ? <i className="probe">{svc.probe}</i> : null}
                               {!svc.batch && svc.pids && svc.pids.length ? (
                                 <em className="pid" title={`进程树：${svc.pids.join(' / ')}`}>
                                   pid {svc.pids[0]}
@@ -954,10 +1017,25 @@ export function App() {
                 hDrag.current = true;
               }}
             />
-            <div className="apane" style={{ height: appH }}>
+            <div className={`apane ${apCollapsed ? 'collapsed' : ''}`} style={{ height: apCollapsed ? undefined : appH }}>
               <div className="apane-h">
                 <b>DevDeck 日志</b>
                 <span className="n">{appLog.length}</span>
+                <span className="apctrl">
+                  <button type="button" className="mini plain" onClick={() => setApCollapsed((v) => !v)}>
+                    {apCollapsed ? '展开' : '收起'}
+                  </button>
+                  <button
+                    type="button"
+                    className="mini plain"
+                    onClick={() => {
+                      setAppLog([]);
+                      void api.clearAppLog();
+                    }}
+                  >
+                    清空
+                  </button>
+                </span>
               </div>
               <div
                 className="apane-b"
@@ -989,7 +1067,7 @@ export function App() {
                 vDrag.current = true;
               }}
             />
-            <div className="side">
+            <div className={`side ${sideOpen ? '' : 'hidden'}`}>
               <div className="side-h" data-tauri-drag-region>
                 <span>
                   {current
@@ -998,6 +1076,34 @@ export function App() {
                       : current.name
                     : '没选中服务'}
                 </span>
+                {current && !current.batch ? (
+                  <span className="logacts">
+                    <button
+                      type="button"
+                      className="mini plain"
+                      title="把当前显示的输出复制到剪贴板"
+                      onClick={async () => {
+                        const text = logs.join('\n');
+                        if (!text) {
+                          showToast('还没有输出可复制', true);
+                          return;
+                        }
+                        const ok = await copyText(text);
+                        showToast(ok ? `已复制 ${logs.length} 行` : '复制失败，可以选中文字手动复制', !ok);
+                      }}
+                    >
+                      复制
+                    </button>
+                    <button
+                      type="button"
+                      className="mini plain"
+                      title="用系统程序打开这个服务落盘的日志文件（%APPDATA%\\DevDeck\\logs）"
+                      onClick={() => void api.openLogFile(current.id)}
+                    >
+                      日志文件
+                    </button>
+                  </span>
+                ) : null}
                 {current ? <em>{stateText(current)}</em> : <em>L 收起日志</em>}
               </div>
               <>
@@ -1043,7 +1149,7 @@ export function App() {
                   </div>
                 )}
                 <div className="side-f">
-                  {current ? current.detail || current.status : 'DevDeck 自己的动作在左下「DEVDECK 日志」里'}
+                  {current ? current.detail || current.status || current.probe : 'DevDeck 自己的动作在左下「DEVDECK 日志」里'}
                   {' · '}L 收起日志
                 </div>
               </>
@@ -1244,10 +1350,14 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
                 type="button"
                 className="mini plain"
                 onClick={() => {
-                  void api.removeScanRoot(root).then((next) => {
-                    setSettings(next);
-                    onToast('已移除');
-                  });
+                  // 后端会顺手重扫一次，失败（目录被占用/无权限）也要说出来，别静默
+                  api
+                    .removeScanRoot(root)
+                    .then((next) => {
+                      setSettings(next);
+                      onToast('已移除，正在重扫');
+                    })
+                    .catch((err) => onToast(`移除失败：${(err as Error).message}`, true));
                 }}
               >
                 移除
@@ -1264,11 +1374,15 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
             type="button"
             className="mini"
             onClick={async () => {
-              const dir = await api.pickDirectory();
-              if (!dir) return;
-              const next = await api.addScanRoot(dir);
-              setSettings(next);
-              onToast('已加入扫描目录');
+              try {
+                const dir = await api.pickDirectory();
+                if (!dir) return;
+                const next = await api.addScanRoot(dir);
+                setSettings(next);
+                onToast('已加入扫描目录，正在重扫');
+              } catch (err) {
+                onToast(`加入失败：${(err as Error).message}`, true);
+              }
             }}
           >
             加入目录
@@ -1277,6 +1391,26 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
             导入项目
           </button>
         </div>
+
+        <label className="opt">
+          <span className="k">
+            扫描深度
+            <small>从每个扫描目录往下找几层带 devdeck.json 的项目（1~6）</small>
+          </span>
+          <select
+            value={settings.scanDepth}
+            onChange={(event) => {
+              const depth = Number(event.target.value);
+              void patch({ scanDepth: depth }).then(() => api.refresh().catch(() => undefined));
+            }}
+          >
+            {[1, 2, 3, 4, 5, 6].map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <h4>PODMAN（WSL）</h4>
         <label className="opt">
@@ -1491,10 +1625,9 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
         <button type="button" onClick={onBack}>
           返回
         </button>
-        <button type="button" onClick={() => void patch({})}>
-          保存
-        </button>
-        <span className="esc">ESC 返回</span>
+        {/* 设置每改一项就即时保存，这里不再需要「保存」按钮。
+            原来那个「保存」发的是空 patch，等于把全部设置一键重置成默认。 */}
+        <span className="esc">设置改动即时生效 · ESC 返回</span>
       </div>
     </>
   );

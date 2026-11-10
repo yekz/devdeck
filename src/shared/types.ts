@@ -15,8 +15,13 @@ export type ServiceState =
 /** start-force：端口被占时，先结束占用进程再启动。 */
 export type ServiceAction = 'start' | 'stop' | 'restart' | 'start-force';
 
-/** 谁在跑：app=由本应用启动（可停止），external=端口被别的进程占着（只读）。 */
-export type Owner = 'app' | 'external' | 'none';
+/**
+ * 谁在跑（与 Rust 侧 registry 写入的字符串一一对应）：
+ * managed=刚扫描进来还没动过；devdeck=由本应用启动（可停止）；
+ * external=端口被别人的进程占着（只读，可强启）；podman=未在 devdeck.json 里声明的容器。
+ * 旧声明写成 'app' | 'none'，这两个值后端从来不会产出，是靠字符串比较硬撑着的假类型。
+ */
+export type Owner = 'managed' | 'devdeck' | 'external' | 'podman';
 
 export interface ServiceView {
   id: string;
@@ -30,8 +35,10 @@ export interface ServiceView {
   url?: string;
   /** 第二行：vite · 前端 / mysql:8.0 / 上次退出码 0。 */
   subtitle: string;
-  /** 右侧：:5173 / Up 17h / —。 */
+  /** 右侧：:5173 / Up 17h / —（稳定标签）。 */
   status: string;
+  /** 瞬时探活 / 认领 / 重启提示（区别于稳定的 status 标签）。 */
+  probe?: string;
   detail: string;
   canStart: boolean;
   canStop: boolean;
@@ -63,6 +70,8 @@ export interface ServiceView {
   errorLine?: string;
   projectPath?: string;
   logsPath?: string;
+  /** true = 来自上次缓存、后台还没核对完。 */
+  stale?: boolean;
   order: number;
 }
 
@@ -171,6 +180,7 @@ export interface DevdeckApi {
   onLog(cb: (chunk: LogChunk) => void): () => void;
   openUrl(url: string): void;
   openPath(target: string): void;
+  openLogFile(serviceId: string): void;
   addScanRoot(dir: string): Promise<Settings>;
   removeScanRoot(dir: string): Promise<Settings>;
   pickDirectory(): Promise<string | null>;

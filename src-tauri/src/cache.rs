@@ -17,6 +17,8 @@ pub struct CachedState {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub probe: String,
+    #[serde(default)]
     pub port: Option<u16>,
 }
 

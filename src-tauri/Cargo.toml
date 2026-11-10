@@ -20,15 +20,18 @@ tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+regex = "1"
 tiny_http = "0.12"
 rand = "0.8"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_Globalization"] }
 
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# 必须是 unwind：ticker / 后台线程里的 panic 要能被 catch_unwind 接住并记账。
+# 之前这里是 abort，任何一处 panic 都会让整个进程无提示地消失（连同所有子服务）。
+panic = "unwind"
 strip = true

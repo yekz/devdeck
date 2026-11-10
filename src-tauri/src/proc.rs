@@ -105,6 +105,25 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// 取进程名（不含 `.exe`），用于「强启要杀谁」的展示与系统进程拦截。
+pub fn pid_name(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let out = silent(Command::new("tasklist"))
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next()?.trim();
+    let name = first.split(',').next()?.trim().trim_matches('"');
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
 pub fn kill_tree(pid: u32) {
     let _ = silent(Command::new("taskkill")).args(["/PID", &pid.to_string(), "/T", "/F"]).output();
     // taskkill 有时对已经退出的 pid 报错，这里忽略结果。

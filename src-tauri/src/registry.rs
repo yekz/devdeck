@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::podman::{self, Container};
 use crate::proc;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +26,10 @@ pub const HEALTH_FAILS: u32 = 3;
 pub const PODMAN_VISIBLE_MS: u64 = 5_000;
 pub const PODMAN_HIDDEN_MS: u64 = 30_000;
 pub const PODMAN_BACKOFF_MS: u64 = 120_000;
+/// podman list 成功但 stats 迟迟不回时的兜底超时：否则 pending 永远挂着，容器状态再也不刷新
+pub const PODMAN_STATS_TIMEOUT_MS: u64 = 15_000;
+/// 自动重启的最大连续尝试次数，超过就停下来等人看
+pub const MAX_RESTARTS: u32 = 8;
 
 /// 杀掉占着端口的进程，并等内核真的把端口释放掉。
 /// 只杀一次就立刻启动，很容易被 vite 的 strictPort 撞回 EADDRINUSE：进程退出、句柄回收、
@@ -54,8 +58,27 @@ pub fn force_free_port_for(port: u16, label: &str) -> bool {
             ));
             return false;
         }
-        let list = pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、");
-        say(format!("端口 {port} 被 pid {list} 占着，开始结束它（第 {round} 轮）"));
+        // 强启是唯一会主动结束别人进程的动作：先把进程名亮出来，系统关键进程直接拒绝，
+        // 免得手滑把 svchost / lsass 这种端口宿主当成自家 dev server 杀掉。
+        let named = pids
+            .iter()
+            .map(|p| match proc::pid_name(*p) {
+                Some(n) if !n.is_empty() => format!("{p}({n})"),
+                _ => p.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("、");
+        if let Some((pid, name)) = pids
+            .iter()
+            .find_map(|p| proc::pid_name(*p).map(|n| (*p, n)))
+            .filter(|(_, n)| is_system_process(n))
+        {
+            say(format!(
+                "端口 {port} 的占用者是系统进程 {name}（pid {pid}），拒绝强启；请手动确认后再处理"
+            ));
+            return false;
+        }
+        say(format!("端口 {port} 被 {named} 占着，开始结束它（第 {round} 轮）"));
         for pid in &pids {
             proc::kill_tree(*pid);
             say(format!("已结束 pid {pid}（taskkill /T /F）"));
@@ -75,6 +98,17 @@ pub fn force_free_port_for(port: u16, label: &str) -> bool {
     }
     say(format!("3 轮之后端口 {port} 仍被占用"));
     false
+}
+
+/// 系统进程白名单：这些进程占着端口多半是系统服务，强启杀掉会连带影响整机。
+fn is_system_process(name: &str) -> bool {
+    let n = name.trim().trim_end_matches(".exe").to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "system" | "system idle process" | "smss" | "csrss" | "wininit" | "winlogon"
+            | "services" | "lsass" | "svchost" | "dwm" | "explorer" | "spoolsv" | "audiodg"
+            | "fontdrvhost" | "sihost" | "taskhostw" | "runtimebroker" | "searchindexer"
+    )
 }
 
 /// 停下服务后要不要顺手清端口：只清「自己管端口」的服务声明过的端口。
@@ -241,6 +275,7 @@ struct Svc {
     url: Option<String>,
     subtitle: String,
     status: String,
+    probe: String,
     detail: String,
     since: u64,
     error_line: Option<String>,
@@ -253,6 +288,9 @@ struct Svc {
     from_cache: bool,
     started_at: u64,
     pending_restart: bool,
+    /// 自动重启退避：这是第几次连续尝试，以及下一次最早什么时候允许再试
+    restart_attempts: u32,
+    next_restart_ms: u64,
     /// 端口被占时的 (端口, 占用者 pid)，界面据此问「要不要杀掉」
     blocked: Option<(u16, Vec<u32>)>,
     /// 连续几次探活没应答（0 = 健康）
@@ -293,6 +331,8 @@ pub struct Registry {
     podman_last: u64,
     podman_fail: u32,
     podman_pending: Option<Receiver<PodMsg>>,
+    /// 这一轮 podman 刷新是什么时候发起的（stats 卡死时用来越时收尾）
+    podman_started_ms: u64,
     /// tick 开头抓一次全系统 pid，避免每个服务都 spawn tasklist
     live_pids: std::collections::HashSet<u32>,
     /// 端口探测结果缓存（每 3s 刷一次，view 里不再现场探）
@@ -322,6 +362,7 @@ impl Registry {
             podman_last: 0,
             podman_fail: 0,
             podman_pending: None,
+            podman_started_ms: 0,
             live_pids: std::collections::HashSet::new(),
             port_live: HashMap::new(),
             port_probe_at: 0,
@@ -369,6 +410,7 @@ impl Registry {
             }
             svc.state = c.state.clone();
             svc.status = c.status.clone();
+            svc.probe = c.probe.clone();
             svc.detail = c.detail.clone();
             if c.port.is_some() {
                 svc.port = c.port;
@@ -393,6 +435,7 @@ impl Registry {
                     state: svc.state.clone(),
                     detail: svc.detail.clone(),
                     status: svc.status.clone(),
+                    probe: svc.probe.clone(),
                     port: svc.port,
                 },
             );
@@ -462,6 +505,7 @@ impl Registry {
             url: def.url.clone(),
             subtitle: def.subtitle.clone().unwrap_or_default(),
             status: String::new(),
+            probe: String::new(),
             detail: String::new(),
             since: now_ms(),
             error_line: None,
@@ -473,6 +517,8 @@ impl Registry {
             from_cache: false,
             started_at: 0,
             pending_restart: false,
+            restart_attempts: 0,
+            next_restart_ms: 0,
             blocked: None,
             health_fails: 0,
             last_health_ms: 0,
@@ -484,7 +530,6 @@ impl Registry {
 
     fn claim_runtimes(&mut self) {
         let mut claimed = 0usize;
-        let mut count_removed = 0usize;
         let mut stale: Vec<String> = Vec::new();
         for i in 0..self.services.len() {
             let id = self.services[i].id.clone();
@@ -510,7 +555,6 @@ impl Registry {
             match adoption(alive, port_ok, url_ok) {
                 Adoption::Running => {
                     claimed += 1;
-                    let port = self.services[i].def.port;
                     // 认领的进程拿不到 stdout，但上次写的日志文件还在：先灌进缓冲，
                     // 右侧面板和列表的「最近 3 行」才不会一片空白。
                     let hist = crate::logs::read_tail(&crate::config::log_path(&id), 200);
@@ -526,11 +570,13 @@ impl Registry {
                     svc.pid = Some(rec.pid);
                     svc.started_at = rec.started_at;
                     svc.since = rec.started_at;
-                    svc.detail = format!("pid {} · 上次启动后仍在运行", rec.pid);
-                    svc.status = port
-                        .filter(|p| proc::probe_port(*p))
-                        .map(|p| format!("端口 {p} 监听中"))
-                        .unwrap_or_default();
+                    // 认领时没做 HTTP 探活（见上面的注释），所以把 last_health_ms 归零，
+                    // 让 health_sweep 下一拍就去真探一次；在那之前状态标成「待确认」，
+                    // 免得用户看到一个其实已经半死的「运行中」。
+                    svc.last_health_ms = 0;
+                    svc.detail = format!("pid {} · 上次启动后仍在运行（探活待确认）", rec.pid);
+                    svc.status.clear();
+                    svc.probe = "已认领 · 待确认".into();
                 }
                 Adoption::Blocked => {
                     let port = self.services[i].def.port.unwrap_or(0);
@@ -539,7 +585,8 @@ impl Registry {
                     svc.state = "blocked".into();
                     svc.owner = "external".into();
                     svc.blocked = Some((port, pids.clone()));
-                    svc.status = "端口在听，但进程不应答".into();
+                    svc.status.clear();
+                    svc.probe = "端口在听，但进程不应答".into();
                     svc.detail = if pids.is_empty() {
                         format!("端口 {port} 有僵尸进程占着，没有应答")
                     } else {
@@ -553,7 +600,7 @@ impl Registry {
                 Adoption::Stale => stale.push(id),
             }
         }
-        count_removed = stale.len();
+        let count_removed = stale.len();
         for id in stale {
             self.runtimes.remove(&id);
         }
@@ -587,6 +634,7 @@ impl Registry {
                         svc.since = now_ms();
                     }
                     svc.status = c.status.clone();
+                    svc.probe.clear();
                     svc.port = svc.def.port.or_else(|| first_port(&c.ports));
                     svc.detail = format!("{} · {}", c.image, if c.ports.is_empty() { "无端口映射".to_string() } else { c.ports.clone() });
                     svc.error_line = None;
@@ -597,7 +645,8 @@ impl Registry {
                         svc.detail = err;
                     } else {
                         svc.state = "stopped".into();
-                        svc.status = "无此容器".into();
+                        svc.status.clear();
+                        svc.probe = "无此容器".into();
                         svc.detail = format!("容器 {name} 不存在");
                     }
                 }
@@ -668,6 +717,7 @@ impl Registry {
             }
         });
         self.podman_pending = Some(rx);
+        self.podman_started_ms = now_ms();
     }
 
     fn drain_podman(&mut self) {
@@ -718,7 +768,23 @@ impl Registry {
             }
         }
         if !done {
-            self.podman_pending = Some(rx);
+            // list 成功了但 stats 一直不回（容器卡住、wsl 卡住、podman 半死）：
+            // 旧实现会把这个 rx 一直塞回去，podman_due() 从此恒为 false，容器状态再也不刷新。
+            // 超过兜底时间就丢弃这一轮，让下一拍重新发起。
+            if self.podman_started_ms > 0
+                && now_ms().saturating_sub(self.podman_started_ms) >= PODMAN_STATS_TIMEOUT_MS
+            {
+                crate::applog::log(format!(
+                    "podman 状态刷新超过 {}s 没回齐，丢弃这一轮重新排队",
+                    PODMAN_STATS_TIMEOUT_MS / 1000
+                ));
+                self.podman_started_ms = 0;
+                self.podman_last = now_ms();
+            } else {
+                self.podman_pending = Some(rx);
+            }
+        } else {
+            self.podman_started_ms = 0;
         }
     }
 
@@ -858,15 +924,21 @@ impl Registry {
                         .file_stem()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "log".to_string());
-                    let text = String::from_utf8_lossy(&buf);
-                    let mut logs = svc.logs.lock().unwrap();
-                    for line in text.split('\n') {
-                        if line.trim().is_empty() {
-                            continue;
+                    let mut text = crate::logs::decode_bytes(&buf);
+                    if off > 0 {
+                        // 从文件中间切进去时，首行可能是半个字符/半行，丢掉
+                        if let Some(pos) = text.find('\n') {
+                            text = text[pos + 1..].to_string();
                         }
-                        logs.write(&format!("[{tag}] {line}\n"));
                     }
-                    drop(logs);
+                    if let Ok(mut logs) = svc.logs.lock() {
+                        for line in text.split('\n') {
+                            if line.trim().is_empty() {
+                                continue;
+                            }
+                            logs.write(&format!("[{tag}] {line}\n"));
+                        }
+                    }
                     svc.file_tails.insert(key, off + buf.len() as u64);
                 }
             }
@@ -898,11 +970,12 @@ impl Registry {
             let name = svc.name.clone();
             let url = svc.url.clone().or_else(|| svc.def.url.clone());
             let ports = all_ports(&svc.def);
-            let managed = svc.def.port_check.as_deref() != Some("self");
             budget -= 1;
             let mut ok = match url.as_deref() {
                 Some(u) => proc::http_ok(u, 700),
-                None if managed && !ports.is_empty() => ports_ready(&ports),
+                // portCheck=self 的服务（脚本自己管端口、自己清场）同样要判活：
+                // 少了这一条，self 模式的服务健康检查永远是 true，假活永远不会被发现。
+                None if !ports.is_empty() => ports_ready(&ports),
                 _ => true,
             };
             if !ok {
@@ -922,9 +995,9 @@ impl Registry {
             let (next_fails, dead) = health_verdict(fails, ok);
             self.services[i].health_fails = next_fails;
             if ok {
+                self.services[i].probe.clear();
                 if self.services[i].error_line.as_deref() == Some("健康检查失败") {
                     self.services[i].error_line = None;
-                    self.services[i].status = "恢复正常".into();
                 }
                 continue;
             }
@@ -957,14 +1030,16 @@ impl Registry {
                 svc.health_fails = 0;
                 svc.state = "stopped".into();
                 svc.pending_restart = true;
-                svc.status = "无响应，正在重启".into();
+                svc.status.clear();
+                svc.probe = "无响应，正在重启".into();
                 svc.detail = "健康检查连续失败，正在自动重启".into();
                 svc.since = now_ms();
             } else {
                 let svc = &mut self.services[i];
                 svc.state = "error".into();
                 svc.error_line = Some("健康检查失败".into());
-                svc.status = "无响应".into();
+                svc.status.clear();
+                svc.probe = "无响应".into();
                 svc.detail = format!("健康检查连续 {HEALTH_FAILS} 次没应答（进程还在）");
                 svc.since = now_ms();
             }
@@ -974,7 +1049,7 @@ impl Registry {
     fn poll_one(&mut self, i: usize) -> PollOutcome {
         let mut out = PollOutcome::default();
         let declared = all_ports(&self.services[i].def);
-        let total_ports = declared.first().copied();
+        let _total_ports = declared.first().copied();
         let svc = &mut self.services[i];
         if svc.kind != "command" {
             return out;
@@ -987,16 +1062,17 @@ impl Registry {
                 out.runtime_gone = true;
                 if svc.intent_stop {
                     svc.state = "stopped".into();
-                    svc.status = "已停止".into();
+                    svc.status.clear();
+                    svc.probe.clear();
                     svc.intent_stop = false;
-                    svc.pending_restart = svc.pending_restart;
                 } else {
                     let restart = auto_restart_wanted(&self.settings, &svc.id, &svc.def);
                     svc.error_line = Some(format!("进程退出，代码 {code}"));
                     if restart {
                         svc.state = "stopped".into();
                         svc.pending_restart = true;
-                        svc.status = "挂掉，正在自动重启".into();
+                        svc.status.clear();
+                        svc.probe = "挂掉，正在自动重启".into();
                         svc.detail = format!("进程退出（代码 {code}），正在自动重启…");
                     } else {
                         crate::applog::log(format!("{} 进程退出，代码 {code}", svc.name));
@@ -1039,6 +1115,10 @@ impl Registry {
                     ));
                     svc.state = "running".into();
                     svc.since = now_ms();
+                    // 真的跑起来了，重启预算才归零；「起来就崩溃」的服务跑不到这里，
+                    // 所以次数会一路累加，最终被 MAX_RESTARTS 拦住。
+                    svc.restart_attempts = 0;
+                    svc.next_restart_ms = 0;
                     let port_text = declared.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" + ");
                     svc.detail = match svc.pid {
                         Some(pid) if !port_text.is_empty() => format!("pid {pid} · 端口 {port_text} 监听中"),
@@ -1051,6 +1131,7 @@ impl Registry {
                     } else {
                         format!("端口 {port_text} 监听中")
                     };
+                    svc.probe.clear();
                     svc.error_line = None;
                 } else if now_ms().saturating_sub(svc.started_at) > START_TIMEOUT_MS {
                     let port = declared.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" + ");
@@ -1074,7 +1155,8 @@ impl Registry {
                 if !alive {
                     svc.state = "stopped".into();
                     svc.since = now_ms();
-                    svc.status = "已停止".into();
+                    svc.status.clear();
+                    svc.probe.clear();
                     svc.detail = String::new();
                     svc.pid = None;
                     out.runtime_gone = true;
@@ -1086,12 +1168,38 @@ impl Registry {
     }
 
     fn handle_restarts(&mut self) {
+        let now = now_ms();
         let mut to_start: Vec<String> = Vec::new();
         for svc in self.services.iter_mut() {
-            if svc.pending_restart && svc.state == "stopped" {
-                svc.pending_restart = false;
-                to_start.push(svc.id.clone());
+            if !svc.pending_restart || svc.state != "stopped" {
+                continue;
             }
+            // 连续失败就指数退避（1s、2s、4s…最多 64s）。旧实现是每拍直接 start，
+            // 端口还在 TIME_WAIT 或脚本自己退出时，会变成每 120ms 撞一次的死循环。
+            if svc.restart_attempts >= MAX_RESTARTS {
+                svc.pending_restart = false;
+                svc.state = "error".into();
+                svc.error_line = Some("自动重启次数过多".into());
+                svc.status.clear();
+                svc.probe = "已停止自动重启".into();
+                svc.detail = format!(
+                    "连续 {MAX_RESTARTS} 次自动重启都没起来，已停止重试；请手动启动或检查端口/脚本"
+                );
+                svc.since = now;
+                crate::applog::log(format!(
+                    "{} 连续 {MAX_RESTARTS} 次自动重启失败，不再重试",
+                    svc.name
+                ));
+                continue;
+            }
+            if now < svc.next_restart_ms {
+                continue;
+            }
+            svc.restart_attempts += 1;
+            let delay = 1000u64 << u32::from(svc.restart_attempts.saturating_sub(1).min(6));
+            svc.next_restart_ms = now + delay;
+            svc.pending_restart = false;
+            to_start.push(svc.id.clone());
         }
         for id in to_start {
             crate::applog::log(format!("自动重启：{id}"));
@@ -1279,6 +1387,21 @@ impl Registry {
         })
     }
 
+    /// 批量行状态只有这一处规则：有人正在启停就是 starting；有跑着的就 running（部分运行也叫 running）；
+    /// 一个都没跑但有人报错算 error。视图和 refresh_batch_state 都必须走这里，
+    /// 否则同一个 batch 在列表和详情里会出现两种状态。
+    fn batch_state(running: usize, starting: usize, errors: usize) -> &'static str {
+        if starting > 0 {
+            "starting"
+        } else if running > 0 {
+            "running"
+        } else if errors > 0 {
+            "error"
+        } else {
+            "stopped"
+        }
+    }
+
     fn refresh_batch_state(&mut self, idx: usize) {
         let members = self.effective_members(&self.services[idx]);
         let mut total = 0;
@@ -1296,20 +1419,11 @@ impl Registry {
             }
         }
         let svc = &mut self.services[idx];
-        svc.state = if starting > 0 {
-            "starting".into()
-        } else if total > 0 && running == total {
-            "running".into()
-        } else if running > 0 {
-            "running".into()
-        } else if errors > 0 {
-            "error".into()
-        } else {
-            "stopped".into()
-        };
+        svc.state = Self::batch_state(running, starting, errors).into();
         svc.since = now_ms();
         svc.detail = format!("{running}/{total} 运行中");
         svc.status = svc.detail.clone();
+        svc.probe.clear();
         svc.owner = "devdeck".into();
     }
 
@@ -1426,11 +1540,12 @@ impl Registry {
                 let logs = self.services[idx].logs.clone();
                 let log_file = crate::config::log_path(&self.services[idx].id);
                 let _ = std::fs::remove_file(&log_file);
-                attach_readers(&mut child, logs, ready.clone(), ready_regex, Some(log_file));
-                let svc = &mut self.services[idx];
-                if let Ok(mut buf) = svc.logs.lock() {
+                // 先清空上一轮的缓冲，再挂读线程。反过来的话，进程刚吐的头几行会被清掉。
+                if let Ok(mut buf) = logs.lock() {
                     buf.clear();
                 }
+                attach_readers(&mut child, logs, ready.clone(), ready_regex, Some(log_file));
+                let svc = &mut self.services[idx];
                 svc.child = Some(child);
                 svc.pid = Some(pid);
                 svc.ready_seen = ready;
@@ -1440,8 +1555,12 @@ impl Registry {
                 svc.owner = "devdeck".into();
                 svc.detail = "正在启动…".into();
                 svc.status = String::new();
+                svc.probe.clear();
                 svc.error_line = None;
                 svc.intent_stop = false;
+                // 只清退避时间窗，不清尝试次数：次数要等服务真正跑起来
+                // （poll_one 里置 running 时）才归零，否则「起来就崩」的服务会无限快重试。
+                svc.next_restart_ms = 0;
                 self.runtimes.set(&svc.id, RuntimeRecord { pid, started_at: now_ms(), port: def_port });
                 ActionResult::ok()
             }
@@ -1472,6 +1591,8 @@ impl Registry {
                     svc.state = "stopping".into();
                     svc.since = now_ms();
                     svc.detail = format!("正在停止 pid {pid}…");
+                    svc.status.clear();
+                    svc.probe.clear();
                     svc.child = None;
                 }
                 proc::kill_tree(pid);
@@ -1496,6 +1617,10 @@ impl Registry {
                 svc.pid = None;
                 svc.since = now_ms();
                 svc.detail = "本来就没在跑".into();
+                // 旧实现漏了这两句：停下后上一轮的「端口 X 监听中」还挂在 status 上，
+                // 界面就出现「已停止 · 端口 5173 监听中」这种自相矛盾的行（A1）。
+                svc.status.clear();
+                svc.probe.clear();
                 ActionResult::ok()
             }
         }
@@ -1515,7 +1640,11 @@ impl Registry {
         Vec::new()
     }
 
+    /// 退出前收尾：把还挂着的子进程杀掉，清掉 runtimes 记录（否则下次启动会按旧 pid 去「认领」）。
+    /// 由 lib.rs 的 RunEvent::Exit 调用——旧实现定义了却没人调用，于是 DevDeck 退出时子进程
+    /// 全被带走但系统里留一堆孤儿记录。
     pub fn stop_all_commands(&mut self) {
+        let mut killed: Vec<String> = Vec::new();
         for svc in self.services.iter_mut() {
             if svc.kind != "command" {
                 continue;
@@ -1527,7 +1656,12 @@ impl Registry {
                 svc.child = None;
                 svc.pid = None;
                 svc.state = "stopped".into();
+                svc.detail = "DevDeck 退出时停止".into();
+                killed.push(svc.id.clone());
             }
+        }
+        for id in killed {
+            self.runtimes.remove(&id);
         }
     }
 
@@ -1599,15 +1733,7 @@ impl Registry {
                     _ => {}
                 }
             }
-            let state = if starting > 0 {
-                "starting"
-            } else if running > 0 {
-                "running"
-            } else if errors > 0 {
-                "error"
-            } else {
-                "stopped"
-            };
+            let state = Self::batch_state(running, starting, errors);
             (
                 state.to_string(),
                 format!("{running}/{total} 运行中"),
@@ -1620,6 +1746,9 @@ impl Registry {
         let tail = self.tail_of(svc, batch, &members);
         // 还在用上次缓存的状态（后台正在核对），界面上标成「旧数据」
         let stale = svc.from_cache;
+        // 端口筹码只跟着「活着」的状态走：stop / error 的服务即便 port_live 还缓着上次
+        // 的探测结果（每 3s 才刷一次），也不该再亮绿（A4）。
+        let show_live = matches!(state.as_str(), "running" | "starting" | "stopping" | "blocked");
         // 一个脚本可能起多个服务：端口全列出来，跑着的时候再带上进程树里的 pid
         let mut ports = all_ports(&svc.def);
         if batch {
@@ -1643,7 +1772,7 @@ impl Registry {
                         label: e.label.clone(),
                         url: reachable_url(e.port, e.url.as_deref()),
                         hint: e.hint.clone(),
-                        live: self.port_live.get(&e.port).copied().unwrap_or(false),
+                        live: show_live && self.port_live.get(&e.port).copied().unwrap_or(false),
                     })
                     .collect(),
                 _ => ports
@@ -1653,7 +1782,7 @@ impl Registry {
                         label: None,
                         url: reachable_url(*p, svc.url.as_deref()),
                         hint: None,
-                        live: self.port_live.get(p).copied().unwrap_or(false),
+                        live: show_live && self.port_live.get(p).copied().unwrap_or(false),
                     })
                     .collect(),
             }
@@ -1690,6 +1819,8 @@ impl Registry {
             url: svc.url.clone(),
             subtitle: svc.subtitle.clone(),
             status: svc.status.clone(),
+            probe: svc.probe.clone(),
+            logs_path: Some(crate::config::log_path(&svc.id).to_string_lossy().to_string()),
             detail,
             can_start,
             can_stop,
@@ -1761,6 +1892,8 @@ impl Registry {
                         let state = podman::map_state(&c.state).to_string();
                         ServiceView {
                             stale: false,
+                            probe: String::new(),
+                            logs_path: None,
                             id: format!("podman:{}", c.name),
                             kind: "podman".into(),
                             name: c.name.clone(),
@@ -1844,6 +1977,66 @@ struct PollOutcome {
     runtime_gone: bool,
 }
 
+/// readyRegex 的真实语义：优先编译成正则；写错了就退回「按 | 拆成多个子串」的笨办法，
+/// 免得一个配置笔误让服务永远不就绪（旧实现只做 line.contains，`A|B` 这种写法永远不命中）。
+enum ReadyMatch {
+    Regex(regex::Regex),
+    Alternatives(Vec<String>),
+    Off,
+}
+
+impl ReadyMatch {
+    fn matched(&self, line: &str) -> bool {
+        match self {
+            ReadyMatch::Regex(re) => re.is_match(line),
+            ReadyMatch::Alternatives(alts) => alts.iter().any(|a| line.contains(a.as_str())),
+            ReadyMatch::Off => false,
+        }
+    }
+}
+
+fn compile_ready(spec: Option<&str>) -> ReadyMatch {
+    let Some(raw) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ReadyMatch::Off;
+    };
+    if let Ok(re) = regex::Regex::new(raw) {
+        return ReadyMatch::Regex(re);
+    }
+    let alts: Vec<String> = raw
+        .split('|')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if alts.is_empty() {
+        ReadyMatch::Off
+    } else {
+        ReadyMatch::Alternatives(alts)
+    }
+}
+
+/// 按字节读行再解码：`BufRead::lines()` 遇到第一个非 UTF-8 字节就 Err，
+/// 而 `map_while(Result::ok)` 会让整条读线程**静默结束**——中文 Windows 上 Python 打的 GBK
+/// 日志就正好死在这里（面板永远是「无输出」）。
+fn pump_lines<R: std::io::Read>(reader: R, mut on_line: impl FnMut(&str)) {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(reader);
+    let mut raw: Vec<u8> = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(raw.last(), Some(b'\n') | Some(b'\r')) {
+                    raw.pop();
+                }
+                let line = crate::logs::decode_bytes(&raw);
+                on_line(&line);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 fn attach_readers(
     child: &mut Child,
     logs: Arc<Mutex<LogBuffer>>,
@@ -1854,15 +2047,12 @@ fn attach_readers(
     if let Some(stdout) = child.stdout.take() {
         let logs = logs.clone();
         let ready = ready.clone();
-        let regex = regex.clone();
         let file = file.clone();
+        let matcher = compile_ready(regex.as_deref());
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(r) = regex.as_deref() {
-                    if !ready.load(Ordering::SeqCst) && line.contains(r) {
-                        ready.store(true, Ordering::SeqCst);
-                    }
+            pump_lines(stdout, |line| {
+                if !ready.load(Ordering::SeqCst) && matcher.matched(line) {
+                    ready.store(true, Ordering::SeqCst);
                 }
                 if let Ok(mut buf) = logs.lock() {
                     buf.write(&format!("{line}\n"));
@@ -1870,22 +2060,27 @@ fn attach_readers(
                 if let Some(path) = file.as_deref() {
                     crate::logs::append_to_file(path, &format!("{line}\n"));
                 }
-            }
+            });
         });
     }
     if let Some(stderr) = child.stderr.take() {
         let logs = logs.clone();
+        let ready = ready.clone();
         let file = file.clone();
+        let matcher = compile_ready(regex.as_deref());
         std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
+            pump_lines(stderr, |line| {
+                // stderr 也参与就绪判断：Flask / Next 的 "Running on …" 都打在 stderr
+                if !ready.load(Ordering::SeqCst) && matcher.matched(line) {
+                    ready.store(true, Ordering::SeqCst);
+                }
                 if let Ok(mut buf) = logs.lock() {
                     buf.write(&format!("{line}\n"));
                 }
                 if let Some(path) = file.as_deref() {
                     crate::logs::append_to_file(path, &format!("{line}\n"));
                 }
-            }
+            });
         });
     }
 }
@@ -2086,6 +2281,36 @@ mod tests {
         std::env::set_var("DEVDECK_BASH", r"C:\Windows\System32\cmd.exe");
         assert_eq!(bash_path(), r"C:\Windows\System32\cmd.exe");
         std::env::remove_var("DEVDECK_BASH");
+    }
+
+    #[test]
+    fn stop_clears_stale_port_status() {
+        let dir = std::env::temp_dir().join("devdeck-test-stop-clear");
+        let d = def("command");
+        let mut reg = Registry::new(Settings::default(), RuntimesStore::default());
+        reg.apply_discovery(&DiscoveryResult {
+            projects: vec![DiscoveredProject {
+                dir: dir.clone(),
+                file: dir.join("devdeck.json"),
+                name: "testproj".into(),
+                services: vec![d.clone()],
+                mtime_ms: 0,
+            }],
+            errors: vec![],
+        });
+        let id = id_for(&dir, &d);
+        {
+            let idx = *reg.index.get(&id).unwrap();
+            let svc = &mut reg.services[idx];
+            svc.state = "running".into();
+            svc.status = "端口 5173 监听中".into();
+            svc.pid = None;
+        }
+        assert!(reg.act(&id, "stop").ok);
+        let idx = *reg.index.get(&id).unwrap();
+        assert_eq!(reg.services[idx].state, "stopped");
+        assert!(reg.services[idx].status.is_empty(), "停下后不该再留着端口监听中的旧 status");
+        assert!(reg.services[idx].probe.is_empty());
     }
 }
 

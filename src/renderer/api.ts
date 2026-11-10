@@ -6,10 +6,15 @@ let followId: string | null = null;
 const logSubs = new Set<(chunk: LogChunk) => void>();
 let logTimer: number | undefined;
 
+/** 面板收起时（用户在看别的窗口）没必要每 700ms 拉一次 400 行日志：那是纯烧 IPC 和电。 */
+function visible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState === 'visible';
+}
+
 function pumpLogs() {
   if (logTimer !== undefined) return;
   logTimer = window.setInterval(async () => {
-    if (!followId || logSubs.size === 0) return;
+    if (!followId || logSubs.size === 0 || !visible()) return;
     const id = followId;
     try {
       const lines = await invoke<string[]>('get_logs', { id, lines: 400 });
@@ -17,16 +22,28 @@ function pumpLogs() {
     } catch {
       /* 服务消失时就安静地停 */
     }
-  }, 700);
+  }, 900);
 }
 
 function detectTheme(): 'dark' | 'light' {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-// 托盘菜单里的「刷新项目」
-void listen('devdeck:refresh', () => {
-  void invoke('refresh');
+function watchTheme(cb: (theme: 'dark' | 'light') => void): () => void {
+  const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+  if (!mq) return () => undefined;
+  const onChange = () => cb(mq.matches ? 'dark' : 'light');
+  mq.addEventListener('change', onChange);
+  return () => mq.removeEventListener('change', onChange);
+}
+
+// 托盘菜单里的「刷新项目」：以前失败是完全静默的，用户只看到「点了没反应」
+void listen('devdeck:refresh', async () => {
+  try {
+    await invoke('refresh');
+  } catch (e) {
+    console.error('刷新项目失败', e);
+  }
 });
 
 export const api: DevdeckApi = {
@@ -48,12 +65,14 @@ export const api: DevdeckApi = {
   },
   openUrl: (url: string) => invoke<void>('open_url', { url }),
   openPath: (path: string) => invoke<void>('open_path', { path }),
+  openLogFile: (id: string) => invoke<void>('open_log_file', { id }),
   pickDirectory: () => invoke<string | null>('pick_directory'),
   addScanRoot: (dir: string) => invoke<Settings>('add_scan_root', { dir }),
   removeScanRoot: (dir: string) => invoke<Settings>('remove_scan_root', { dir }),
   importProject: (dir: string) => invoke<ImportResult>('import_project_dir', { dir }),
   getSettings: () => invoke<Settings>('get_settings'),
-  setSettings: (settings: Settings) => invoke<Settings>('set_settings', { settings }),
+  // 只发改动到的字段：后端做深合并，不再整表覆盖
+  setSettings: (patch: Partial<Settings>) => invoke<Settings>('set_settings', { patch }),
   setHotkey: (spec: string) => invoke<Settings>('set_hotkey', { spec }),
   setAutoStart: (serviceId: string, enabled: boolean) => invoke<Settings>('set_auto_start', { serviceId, enabled }),
   setAutoRestart: (serviceId: string, enabled: boolean) =>
@@ -61,7 +80,8 @@ export const api: DevdeckApi = {
   refresh: () => invoke<Snapshot>('refresh'),
   mcpInfo: () => invoke<McpInfo>('get_mcp_info'),
   theme: () => Promise.resolve(detectTheme()),
-  onTheme: () => () => undefined,
+  // 以前这里是 `() => () => undefined` 的空实现：主题变了通知不到订阅者
+  onTheme: (cb: (theme: 'dark' | 'light') => void) => watchTheme(cb),
   quit: () => invoke<void>('quit_app'),
   hide: () => invoke<void>('hide_panel'),
   panelResize: (wide: boolean) => invoke<void>('set_wide', { wide }),

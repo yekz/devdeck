@@ -5,6 +5,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::Arc;
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -103,6 +104,25 @@ fn json_header() -> Header {
     Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).unwrap()
 }
 
+/// 控制 API 的请求体上限：这里所有接口都只收一个小 JSON，1MB 已经非常宽松。
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// 退出时删掉 control.json：只删我们自己的那份（pid 对得上），避免误删另一个实例写的文件。
+pub fn shutdown() {
+    let path = user_data_dir().join("control.json");
+    if let Some(ours) = CURRENT.get() {
+        let same_pid = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+            .map(|pid| pid as u32 == ours.pid)
+            .unwrap_or(true);
+        if same_pid {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub fn start(handles: Handles) -> std::io::Result<ControlFile> {
     let server = Server::http("127.0.0.1:0").map_err(|e| std::io::Error::new(std::io::ErrorKind::AddrInUse, e.to_string()))?;
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
@@ -141,6 +161,23 @@ fn respond(request: Request, code: u16, body: Value) {
 fn handle_one(mut request: Request, token: String, handles: Handles) {
     let url = request.url().to_string();
     let (path, params) = split_query(&url);
+    // 浏览器页面发起的请求一定带 Origin。控制 API 只给本机脚本用，所以带 Origin 的一律拒绝：
+    // 挡住「任意网页猜到端口就能操作你的服务」这种攻击面（token 以前是唯一防线）。
+    if request.headers().iter().any(|h| h.field.equiv("Origin")) {
+        respond(request, 403, json!({"ok": false, "error": "不接受来自浏览器的请求"}));
+        return;
+    }
+    if let Some(len) = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Content-Length"))
+        .and_then(|h| h.value.to_string().parse::<usize>().ok())
+    {
+        if len > MAX_BODY_BYTES {
+            respond(request, 413, json!({"ok": false, "error": "请求体太大"}));
+            return;
+        }
+    }
     if !token_ok(request.headers(), &params, &token) {
         respond(request, 401, json!({"ok": false, "error": "token 不对"}));
         return;
@@ -148,7 +185,10 @@ fn handle_one(mut request: Request, token: String, handles: Handles) {
     let method = request.method().clone();
     let mut body = String::new();
     if method == Method::Post {
-        let _ = request.as_reader().read_to_string(&mut body);
+        // 以 Content-Length 声明之外的方式（chunked）也会被这里截断到上限
+        let mut reader: &mut dyn std::io::Read = request.as_reader();
+        let mut limited = std::io::Read::take(&mut reader, MAX_BODY_BYTES as u64);
+        let _ = limited.read_to_string(&mut body);
     }
     let result: Result<Value, String> = match (method.as_str(), path.as_str()) {
         ("GET", "/v1/health") => Ok(json!({"ok": true, "version": VERSION, "pid": std::process::id()})),
