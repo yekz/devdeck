@@ -100,6 +100,25 @@ pub fn validate_file(file: &DevdeckFile) -> Result<(), String> {
                 ));
             }
         }
+        // url 用的是裸 TCP 探活（proc::http_ok），没有 TLS 实现：写了 https 就会永远不就绪，
+        // 而且表现成「启动超时」，很难看出是这个原因，所以直接在配置校验阶段拦掉。
+        let mut urls: Vec<&str> = Vec::new();
+        if let Some(u) = svc.url.as_deref() {
+            urls.push(u);
+        }
+        if let Some(entries) = svc.entries.as_ref() {
+            for e in entries {
+                if let Some(u) = e.url.as_deref() {
+                    urls.push(u);
+                }
+            }
+        }
+        if urls.iter().any(|u| u.trim().starts_with("https://")) {
+            return Err(format!(
+                "服务「{}」的 url 不能是 https://（DevDeck 只做明文 HTTP 探活，https 会永远显示未就绪）",
+                svc.id
+            ));
+        }
     }
     Ok(())
 }

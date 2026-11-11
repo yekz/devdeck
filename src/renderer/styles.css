@@ -121,6 +121,31 @@ textarea {
   font-weight: 700;
   letter-spacing: 0.22em;
 }
+
+/* 抬头里的模块切换：服务 / 清理 / 设置 */
+.mast .modes {
+  display: flex;
+  gap: 1px;
+  margin-left: 6px;
+}
+.mast .modes button {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--mut);
+  cursor: pointer;
+}
+.mast .modes button:hover {
+  color: var(--ink);
+}
+.mast .modes button.on {
+  background: var(--sel);
+  border-color: var(--sel);
+  color: var(--paper);
+}
 .mast .x {
   margin-left: 10px;
   width: 22px;
@@ -571,7 +596,23 @@ textarea {
   font-style: normal;
   font-family: var(--mono);
   font-size: 10.5px;
-  color: var(--mut);
+  color: var(--mut);}
+/* 日志标题栏右侧的小动作（复制 / 打开日志文件）：本来这里是空的，只有状态文字 */
+.side-h .logacts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: visible;
+  flex: 0 0 auto;
+}
+.side-h .logacts button {
+  font-size: 10px;
+  padding: 1px 6px;
+  letter-spacing: 0;
+}
+.side-h .logacts + em {
+  margin-left: 8px;
 }
 .side-b {
   flex: 1;
@@ -726,6 +767,25 @@ textarea {
   display: flex;
   gap: 4px;
   flex: none;
+}
+
+/* 设置里的二级 tab：贴着顶边，滚内容时不动 */
+.stabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0 8px;
+  margin: -4px -16px 0;
+  padding-left: 16px;
+  padding-right: 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--hair);
+}
+
+.settings .opt .val {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--mut);
 }
 .seg-b {
   height: 26px;
@@ -1904,3 +1964,160 @@ textarea {
   border-left: 1px solid var(--hair);
   white-space: nowrap;
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   第二轮审计修复 · 统一收敛层（追加于文件末尾，源序优先，明暗各一套）
+   ① 语义令牌  ② 报错优先于绿色  ③ App.tsx 新增类  ④ 字号/点按区
+   ⑤ 窄窗口换行  ⑥ 设置页/底栏  ⑦ 配色语义（红只表示错误）
+   说明：旧规则以字面量散落，这里用等价覆盖把它们指回令牌，不重写 1922 行栅格。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── ① 语义令牌：绿色收口，红专用于错误，「开启」改成绿 ─────────────────── */
+.panel {
+  --ok: #17a34a;         /* 运行中/成功：状态点、端口刻度 */
+  --warn: #e8bf5a;       /* 瞬时/进行中文字（落在深色头部条上，故用亮琥珀） */
+  --on: #1f6e45;         /* 开关·选中·激活态（旧实现误用 --red） */
+  --err-soft: #fbe9e8;   /* 报错行淡底 */
+  --ok-head: #1f6e45;    /* 运行中卡片头背景 */
+}
+.panel.dark {
+  --ok: #4fbf7a;
+  --warn: #e0b64a;
+  --on: #4fbf7a;
+  --err-soft: #2b1614;
+  --ok-head: #1b5b3a;
+}
+/* 把散落的绿字面量等价指回令牌（此后改色只需动上面两处） */
+.row .cst.g .dot,
+.row .chip.on .dot { background: var(--ok); }
+.proc .tick,
+.panel.dark .proc .tick { background: var(--ok); }
+.side-b .g,
+.panel.dark .side-b .g { color: var(--on); }
+.foot .mcp i.on,
+.panel.dark .foot .mcp i.on { background: var(--on); }
+.rows .row.live .chd,
+.panel.dark .rows .row.live .chd { background: var(--ok-head); }
+/* B4：勾选 / 激活 / 焦点不再用报错红 */
+.opt input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--on);
+}
+.side-h .tabs button.on { border-bottom-color: var(--on); }
+.row:focus-visible { outline-color: var(--sel); }
+
+/* ── ② B2 报错优先于「运行中」绿色 ─────────────────────────────────────── */
+.row.fault .cst .dot,
+.rows .row.fault .cst .dot { background: var(--red); }
+.rows .row.fault {
+  box-shadow: inset 3px 0 0 var(--red);
+  border-color: var(--red);
+}
+.rows .row.live.fault {
+  box-shadow: inset 3px 0 0 var(--red);
+  border-color: var(--red);
+}
+.rows .row.live.fault:not(.hot) { background: var(--err-soft); }
+/* 运行中但报错：卡片头回到中性深色，红边红点 + 徽标说清楚 */
+.rows .row.live.fault .chd,
+.panel.dark .rows .row.live.fault .chd {
+  background: var(--slab-head);
+  color: var(--slab-head-fg);
+}
+.rows .row.live.fault .chd .cname,
+.rows .row.live.fault .chd .ccmd,
+.rows .row.live.fault .chd .cst,
+.rows .row.live.fault .chd .cst em {
+  color: var(--slab-head-fg);
+  opacity: 1;
+}
+/* 行内徽标：报错 / 旧缓存 / 瞬时探活 */
+.cst .fault-flag,
+.cst .stale-badge {
+  display: inline-flex;
+  align-items: center;
+  font: 700 10px/1 var(--sans);
+  letter-spacing: .04em;
+  padding: 2px 5px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+}
+.cst .fault-flag { color: #fff; background: var(--red); }
+.cst .stale-badge { color: var(--mut); border: 1px solid var(--hair); }
+/* A3：缓存快照（尚未被本轮探测确认）降饱和，别和实时状态一样亮 */
+.row.stale:not(.fault) { opacity: .82; }
+.row.stale:not(.live):not(.fault) .chd { background: var(--slab-head); color: var(--slab-head-fg); }
+.cst .probe {
+  font: 500 11px/1 var(--mono);
+  font-style: normal;
+  color: var(--warn);
+  margin-left: 2px;
+  white-space: nowrap;
+}
+.row .cst { overflow: visible; }
+
+/* ── ③ App.tsx 新增类 ─────────────────────────────────────────────────── */
+/* C2：L 收起右侧日志 → 左列铺满，拖拽条与右栏一起隐藏（唯一用 !important 处） */
+.split.no-side { grid-template-columns: minmax(0, 1fr) 0 0 !important; }
+.split.no-side > .vbar,
+.split.no-side > .side,
+.side.hidden { display: none; }
+/* C3：左下 DevDeck 日志可折叠，折叠后只留标题条 */
+.apane.collapsed .apane-b { display: none; }
+.col-l:has(> .apane.collapsed) > .hbar { display: none; }
+.apane-h .apctrl {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.apane-h .apctrl .mini { margin-left: 0; }
+/* C6：全部启动 / 全部停止 */
+.find .bulk { display: inline-flex; align-items: center; gap: 6px; }
+.find .bulkbtn {
+  font: 700 10px var(--sans);
+  letter-spacing: .04em;
+  white-space: nowrap;
+  border: 1px solid var(--hair);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--mut);
+  padding: 4px 8px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.find .bulkbtn:hover { color: var(--ink); border-color: var(--ink); }
+.find .bulkbtn.danger:hover { color: var(--red); border-color: var(--red); }
+
+/* ── ④ B1 字号 + B7 点按区 ────────────────────────────────────────────── */
+.rows .row .cname, .row .cname { font-size: 13.5px; }
+.rows .row .ccmd, .row .ccmd { font-size: 12px; }
+.rows .row .cst, .row .cst { font-size: 12px; }
+.side-b, .side-b.applog, .side-b.multi .mb, .apane-b { font-size: 12px; }
+.side-b.multi .mh, .side-b.multi .mh em { font-size: 11px; }
+.opt .k small { font-size: 11.5px; max-width: 58ch; }
+.row .auto, .row .chip small, .row .chips .usg,
+.find .chip, .find .clr, .find .hint { font-size: 11px; }
+/* 点按区从 17×17 / 26px 抬到可点尺寸 */
+.row .auto, .rows .row .auto { width: 22px; height: 22px; border-radius: 3px; }
+.row .chip { min-height: 28px; }
+.find .chip, .find .clr, .find .hint, .find .bulkbtn { min-height: 28px; }
+
+/* ── ⑤ C1 窄窗口：日志列不再竖排 ─────────────────────────────────────── */
+.split > *, .side { min-width: 0; }
+.side-b, .apane-b .al span { overflow-wrap: anywhere; word-break: break-word; }
+@media (max-width: 600px) {
+  .find { gap: 6px; padding: 0 10px 8px; }
+  .find .hint, .find .cnt { display: none; }
+  .find .chip, .find .bulkbtn { font-size: 9.5px; padding: 3px 5px; }
+  .row .ccmd { max-width: 34%; }
+  .row .cst em { max-width: 80px; }
+}
+
+/* ── ⑥ B6 设置页 + C5 底栏 ───────────────────────────────────────────── */
+.settings { max-width: 760px; }
+.opt { gap: 14px; }
+/* 宽窗口时按钮按内容宽，不再 133px 等宽铺满整行 */
+.panel.wide .foot > button,
+.panel.wide .foot > button.mcp { width: auto; }

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Harness 清理 · 方向 C · 逐条</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{--sans:"Inter","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+        --mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace}
+  body{background:#EFEFEC;font-family:var(--sans);color:#111110;padding:26px 0 34px;display:flex;flex-direction:column;align-items:center}
+  .cap{width:1360px;padding:0 2px 14px;display:flex;align-items:baseline;gap:14px}
+  .cap .n{font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:#5A5A55}
+  .cap h1{font-size:16px;font-weight:600;letter-spacing:-.01em}
+  .cap p{font-size:12px;color:#5A5A55;margin-left:auto}
+
+  .win{--paper:#121210;--ink:#EFEEE8;--hair:#2E2E28;--mut:#9D9D94;--red:#E8402F;--hot:#1C1C18;--sidetitle:#0B0B09;--sidelog:#0E0E0C;
+    width:1360px;height:880px;background:var(--paper);color:var(--ink);border:1px solid var(--hair);
+    display:flex;flex-direction:column;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+
+  .mast{display:flex;align-items:center;gap:10px;padding:12px 16px 10px}
+  .mast .mk{width:9px;height:9px;background:var(--red);flex:none}
+  .mast .wm{font-size:12px;font-weight:700;letter-spacing:.22em}
+  .mods{display:flex;margin-left:26px}
+  .mod{font-size:11px;font-weight:700;letter-spacing:.16em;padding:4px 13px;border:1px solid var(--hair);color:var(--mut)}
+  .mod+.mod{border-left:none}
+  .mod.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .clk{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--mut)}
+  .esc{border:1px solid var(--hair);padding:3px 8px;font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+
+  /* ---- 命令条：一行说清「清什么、清多旧」 ---- */
+  .cmd{display:flex;align-items:stretch;border-top:2px solid var(--ink);border-bottom:1px solid var(--hair);background:var(--sidetitle)}
+  .cmd .cell{display:flex;align-items:center;gap:9px;padding:10px 14px;border-right:1px solid var(--hair)}
+  .cmd .lb{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--mut)}
+  .cmd .nv{font-family:var(--mono);font-size:13px}
+  .seg{display:flex;border:1px solid var(--hair)}
+  .seg b{font-family:var(--mono);font-size:11.5px;font-weight:400;padding:2px 8px;color:var(--mut)}
+  .seg b.on{background:var(--ink);color:var(--paper);font-weight:700}
+  .cmd .sp{margin-left:auto;border-right:none;gap:8px}
+  .btn{font-size:11.5px;font-weight:700;letter-spacing:.1em;padding:5px 14px;border:1px solid var(--hair);color:var(--ink);background:none;font-family:var(--sans)}
+  .btn.solid{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .btn.red{border-color:var(--red);color:var(--red)}
+  .sw{width:13px;height:13px;border:1px solid var(--ink);background:var(--ink);position:relative;flex:none}
+  .sw i{position:absolute;inset:3px;background:var(--paper)}
+
+  /* ---- 合计行 ---- */
+  .sum{display:flex;align-items:flex-end;gap:28px;padding:12px 16px 10px}
+  .sum .big b{font-size:44px;line-height:.85;font-weight:700;letter-spacing:-.05em;color:var(--red)}
+  .sum .big u{text-decoration:none;font-family:var(--mono);font-size:12px;color:var(--mut);margin-left:6px}
+  .sum .kv{display:flex;flex-direction:column;gap:4px;padding-bottom:3px}
+  .sum .kv span{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--mut)}
+  .sum .kv em{font-style:normal;font-family:var(--mono);font-size:13px}
+  .sum .stamp{margin-left:auto;text-align:right;padding-bottom:3px;font-family:var(--mono);font-size:11px;color:var(--mut)}
+  .sum .stamp b{display:block;color:var(--ink);font-size:11.5px}
+
+  /* ---- 可滚列表 ---- */
+  .list{flex:1;overflow:hidden;border-top:2px solid var(--ink);min-height:0}
+  .hd{display:grid;grid-template-columns:1fr 84px 92px 116px 88px;align-items:center;
+      padding:6px 16px;border-bottom:1px solid var(--ink);font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--mut)}
+  .hd span:nth-child(n+2){text-align:right}
+  .hd span:last-child{text-align:center}
+
+  .it{border-bottom:1px solid var(--hair)}
+  .it.open{background:var(--hot)}
+  .r{display:grid;grid-template-columns:1fr 84px 92px 116px 88px;align-items:center;padding:0 16px;height:46px}
+  .r .nm{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:600}
+  .r .nm .cr{width:7px;height:7px;border-right:1px solid var(--mut);border-bottom:1px solid var(--mut);transform:rotate(-45deg);flex:none;margin-right:2px}
+  .it.open .r .nm .cr{transform:rotate(45deg)}
+  .r .nm u{text-decoration:none;font-weight:400;font-size:11px;color:var(--mut);font-family:var(--mono);margin-left:4px}
+  .r .c{font-family:var(--mono);font-size:11.5px;text-align:right}
+  .r .c.big{font-size:12.5px;font-weight:700;color:var(--ink)}
+  .r .c.z{color:#55554F}
+  .r .go{text-align:center;font-family:var(--sans);font-size:10.5px;font-weight:700;letter-spacing:.1em;
+    border:1px solid var(--hair);padding:3px 0;margin-left:22px;color:var(--mut)}
+  .r .go.on{border-color:var(--red);color:var(--red)}
+  .r .go.j{opacity:.35}
+
+  /* 展开：逐目录，长路径完整可见 */
+  .in{padding:2px 16px 12px 44px;background:var(--hot)}
+  .ih{display:grid;grid-template-columns:1fr 90px 88px 96px 54px;gap:10px;padding:6px 0 5px;
+      border-bottom:1px solid var(--hair);font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;color:var(--mut)}
+  .ih span:nth-child(n+2){text-align:right}
+  .ir{display:grid;grid-template-columns:1fr 90px 88px 96px 54px;gap:10px;align-items:baseline;
+      padding:6px 0;border-bottom:1px dotted var(--hair);font-size:11.5px}
+  .ir p{font-family:var(--mono);font-size:10.5px;line-height:1.5;word-break:break-all}
+  .ir p s{text-decoration:none;color:var(--mut)}
+  .ir p b{font-weight:400;color:var(--red)}
+  .ir i{font-style:normal;font-family:var(--mono);font-size:11px;text-align:right;color:var(--mut)}
+  .ir em{font-style:normal;font-family:var(--mono);font-size:11.5px;text-align:right;font-weight:700}
+  .ir .keep{text-align:right;font-size:10px;color:var(--mut);font-family:var(--sans)}
+  .note{padding:8px 0 0;font-size:10.5px;color:var(--mut);line-height:1.65}
+
+  /* ---- 日志抽屉 ---- */
+  .drawer{border-top:2px solid var(--ink);background:var(--sidelog)}
+  .dh{display:flex;align-items:baseline;gap:10px;padding:7px 16px;background:var(--sidetitle);border-bottom:1px solid var(--hair)}
+  .dh b{font-size:11px;font-weight:700;letter-spacing:.18em}
+  .dh .st{font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+  .dh .st i{font-style:normal;color:#4FBF7A}
+  .dh a{margin-left:auto;font-size:11px;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+  .lg{display:grid;grid-template-columns:76px 84px 1fr 96px;gap:10px;padding:6px 16px;font-family:var(--mono);font-size:10.5px;line-height:1.6;border-bottom:1px dotted var(--hair)}
+  .lg:last-child{border-bottom:none}
+  .lg .t{color:var(--mut)}
+  .lg .s{font-family:var(--sans);font-size:10.5px;font-weight:700;letter-spacing:.1em}
+  .lg .s.ok{color:#4FBF7A}.lg .s.bad{color:var(--red)}
+  .lg .w{color:var(--ink)}
+  .lg .z{text-align:right;color:var(--mut)}
+</style></head>
+<body>
+<div class="cap"><span class="n">DIRECTION C</span><h1>逐条展开</h1><p>一行一个 harness，点开即见逐目录清单（长路径完整显示、可单目录取消）；日志抽屉常驻底部</p></div>
+
+<div class="win">
+  <div class="mast">
+    <span class="mk"></span><span class="wm">DEV DECK</span>
+    <div class="mods"><span class="mod">服务</span><span class="mod on">清理</span><span class="mod">设置</span></div>
+    <span class="clk">15:39</span><span class="esc">ESC</span>
+  </div>
+
+  <div class="cmd">
+    <div class="cell"><span class="lb">保留</span><span class="seg"><b>1</b><b>2</b><b class="on">3</b><b>7</b><b>30</b></span><span class="lb">天内不动</span></div>
+    <div class="cell"><span class="lb">每日自动</span><span class="sw"><i></i></span><span class="nv">03:00</span></div>
+    <div class="cell"><span class="lb">扫描</span><span class="nv">仅执行时 / 手动</span></div>
+    <div class="cell sp"><button class="btn">重新扫描</button><button class="btn red">全部清理</button></div>
+  </div>
+
+  <div class="sum">
+    <div class="big"><b>1.95</b><u>GB</u></div>
+    <div class="kv"><span>可释放</span><em>14,912 文件</em></div>
+    <div class="kv"><span>目录</span><em>843</em></div>
+    <div class="kv"><span>最近 7 次共释放</span><em>12.4 GB</em></div>
+    <div class="stamp"><b>扫描于 11-11 15:39</b>dry-run · 未删除任何文件</div>
+  </div>
+
+  <div class="list">
+    <div class="hd"><span>HARNESS</span><span>目录</span><span>文件</span><span>可释放</span><span>操作</span></div>
+
+    <div class="it open">
+      <div class="r"><span class="nm"><i class="cr"></i>QoderCN<u>~\.qoder-cn</u></span><span class="c">11</span><span class="c">3,258</span><span class="c big">680.4 MB</span><span class="go on">清理</span></div>
+      <div class="in">
+        <div class="ih"><span>目录 / 文件</span><span>文件数</span><span>体积</span><span>可释放</span><span>保留</span></div>
+        <div class="ir">
+          <p><s>~\</s>.qoder-cn\logs\runs\<b>*</b> <i style="color:var(--mut)">mod &lt; 2026-11-09</i></p>
+          <i>987 目录</i><i>417.3 MB</i><em>220.0 MB</em><span class="keep">今天起的</span>
+        </div>
+        <div class="ir">
+          <p><s>~\</s>.qoder-cn\logs\sessions\<b>*</b></p>
+          <i>47 目录</i><i>303.6 MB</i><em>263.6 MB</em><span class="keep">今天起的</span>
+        </div>
+        <div class="ir">
+          <p><s>%APPDATA%\</s>com.qodercn.app.stable\logs\*.log</p>
+          <i>324 文件</i><i>24.9 MB</i><em>24.9 MB</em><span class="keep">—</span>
+        </div>
+        <div class="ir">
+          <p><s>%APPDATA%\</s>com.qodercn.app.stable\{Cache,CachedData,Code Cache,GPUCache,Crashpad}</p>
+          <i>9 目录</i><i>12.7 MB</i><em>12.7 MB</em><span class="keep">清空不删</span>
+        </div>
+        <div class="ir" style="border-bottom:none">
+          <p style="color:var(--mut)">main.sqlite 1390 MB · remote-control.sqlite 757 MB · turns 20 MB</p>
+          <i>3 库</i><i>2.17 GB</i><em style="color:var(--mut);font-weight:400">不删</em><span class="keep">状态库</span>
+        </div>
+        <div class="note">按修改时间判定，目录里的文件逐个看 mtime；任何一个文件在窗口内，整个目录跳过。</div>
+      </div>
+    </div>
+
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>系统临时<u>%LOCALAPPDATA%\Temp</u></span><span class="c">826</span><span class="c">10,894</span><span class="c big">1006.3 MB</span><span class="go on">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>Qoder<u>~\.qoder</u></span><span class="c">4</span><span class="c">1,204</span><span class="c big">142.8 MB</span><span class="go">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>WorkBuddy<u>~\.workbuddy</u></span><span class="c">3</span><span class="c">120</span><span class="c big">73.7 MB</span><span class="go">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>Trae CN<u>%APPDATA%\Trae CN</u></span><span class="c">10</span><span class="c">115</span><span class="c big">42.8 MB</span><span class="go">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>WorkBuddyAI<u>~\.workbuddy-ai</u></span><span class="c">1</span><span class="c">245</span><span class="c big">11.7 MB</span><span class="go">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>Doubao<u>%LOCALAPPDATA%\Doubao\User Data</u></span><span class="c">2</span><span class="c">38</span><span class="c big">10.2 MB</span><span class="go">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>dsh<u>~\.dsh\logs</u></span><span class="c">1</span><span class="c">41</span><span class="c">27.7 KB</span><span class="go">清理</span></div>
+    </div>
+    <div class="it">
+      <div class="r"><span class="nm"><i class="cr"></i>Trae<u>未发现安装</u></span><span class="c z">—</span><span class="c z">—</span><span class="c z">—</span><span class="go j">清理</span></div>
+    </div>
+  </div>
+
+  <div class="drawer">
+    <div class="dh"><b>执行日志</b><span class="st">上次 11-10 03:00 · <i>成功</i> · 1.95 GB</span><a>全部 7 次 ›</a></div>
+    <div class="lg"><span class="t">03:00:12</span><span class="s ok">开始</span><span class="w">保留 3 天 · QoderCN / Qoder / WorkBuddy / WorkBuddyAI / Trae CN / Doubao / dsh / Temp</span><span class="z">15:39 前扫完</span></div>
+    <div class="lg"><span class="t">03:00:18</span><span class="s ok">删除</span><span class="w">QoderCN runs 987 项 · sessions 47 项</span><span class="z">483.6 MB</span></div>
+    <div class="lg"><span class="t">03:00:21</span><span class="s ok">完成</span><span class="w">释放 1.95 GB · 失败 0 · 日志 cleanup-2026-11-10.log</span><span class="z">5s</span></div>
+  </div>
+</div>
+</body></html>

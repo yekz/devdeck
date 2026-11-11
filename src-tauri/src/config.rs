@@ -68,7 +68,27 @@ pub struct ConfigStore {
 impl ConfigStore {
     pub fn load() -> Self {
         let path = user_data_dir().join("config.json");
-        let settings: Settings = read_json(&path).unwrap_or_default();
+        let settings = match fs::read_to_string(&path) {
+            Err(_) => Settings::default(),
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(s) => s,
+                Err(e) => {
+                    // 文件被写坏/半截时，之前是静默回落到默认设置（用户一切设置无声消失）。
+                    // 现在先备份原文件、留一条记录，再用默认值起来。
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let backup = path.with_extension(format!("broken-{stamp}.json"));
+                    let _ = fs::rename(&path, &backup);
+                    crate::applog::log(format!(
+                        "config.json 解析失败（{e}），原文件已备份到 {}，本次使用默认设置",
+                        backup.display()
+                    ));
+                    Settings::default()
+                }
+            },
+        };
         Self { path, settings }
     }
 
@@ -78,7 +98,9 @@ impl ConfigStore {
 
     pub fn set(&mut self, next: Settings) -> &Settings {
         self.settings = next;
-        let _ = write_json(&self.path, &self.settings);
+        if let Err(e) = write_json(&self.path, &self.settings) {
+            crate::applog::log(format!("设置写盘失败：{e}（这次改动只在内存里生效）"));
+        }
         &self.settings
     }
 }
@@ -185,6 +207,7 @@ pub fn logs_dir() -> PathBuf {
 }
 
 /// 服务 id 里带反斜杠和冒号（`command:E:\projects\x:dev`），不能直接当文件名。
+/// 截断时必须补一段 id 的短哈希：否则两个项目共享 90 字符前缀时，日志会写进同一个文件。
 pub fn log_path(id: &str) -> PathBuf {
     let mut safe: String = id
         .chars()
@@ -196,8 +219,14 @@ pub fn log_path(id: &str) -> PathBuf {
             }
         })
         .collect();
-    if safe.len() > 90 {
-        safe.truncate(90);
+    if safe.len() > 80 {
+        safe.truncate(80);
+        let mut hash: u32 = 0x811c_9dc5;
+        for b in id.as_bytes() {
+            hash ^= *b as u32;
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        safe.push_str(&format!("-{hash:08x}"));
     }
     logs_dir().join(format!("{safe}.log"))
 }

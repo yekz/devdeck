@@ -2,6 +2,7 @@
 //! Windows 是任务栏右下角；macOS 是菜单栏图标（不占 Dock）。
 mod applog;
 mod cache;
+mod harness;
 mod hotkey;
 mod config;
 mod control;
@@ -83,18 +84,79 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
     state.store.lock().map(|s| s.get().clone()).unwrap_or_default()
 }
 
-#[tauri::command]
-fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Settings {
-    let next = match state.store.lock() {
-        Ok(mut s) => s.set(settings).clone(),
-        Err(_) => Settings::default(),
+/// 深合并：对象逐键递归合并，数组与标量直接替换。
+/// 前端改一个开关只发 `{ui:{theme:"light"}}` 这种 patch，不会再出现
+/// 「手滑点一下保存，全部设置被重置成默认」的事故（旧实现是整表覆盖）。
+fn merge_json(base: &mut serde_json::Value, patch: &serde_json::Value) {
+    match (base, patch) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                match base_map.get_mut(k) {
+                    Some(slot) => merge_json(slot, v),
+                    None => {
+                        base_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
+/// 保存设置并让后端跟上（registry 与快捷键）。
+/// 快捷键先验证再生效：非法组合直接返回错误，不会出现「界面上存了、实际没注册」。
+fn apply_settings(
+    app: &AppHandle,
+    state: &AppState,
+    patch: serde_json::Value,
+) -> Result<Settings, String> {
+    let current = state.store.lock().map(|s| s.get().clone()).unwrap_or_default();
+    let mut merged = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+    merge_json(&mut merged, &patch);
+    let next: Settings = serde_json::from_value(merged).map_err(|e| format!("配置不合法：{e}"))?;
+    if next.ui.hotkey != current.ui.hotkey {
+        if let Err(e) = apply_hotkey(app, &next.ui.hotkey) {
+            let _ = apply_hotkey(app, &current.ui.hotkey);
+            return Err(format!("快捷键没生效：{e}"));
+        }
+    }
+    let saved = match state.store.lock() {
+        Ok(mut s) => s.set(next).clone(),
+        Err(_) => return Err("内部状态锁坏了".into()),
     };
     if let Ok(mut reg) = state.reg.lock() {
-        reg.update_settings(next.clone());
+        reg.update_settings(saved.clone());
     }
-    let _ = apply_hotkey(&app, &next.ui.hotkey);
-    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
-    next
+    let _ = app.emit("devdeck:snapshot", snapshot_of(state));
+    Ok(saved)
+}
+
+/// 后台重扫一次（加/删扫描根之后调用）：扫描要遍历磁盘，不能卡住命令线程。
+fn rescan_in_background(app: AppHandle, state: &AppState) {
+    let store = state.store.clone();
+    let reg = state.reg.clone();
+    std::thread::spawn(move || {
+        let (roots, depth) = match store.lock() {
+            Ok(s) => (
+                s.get().scan_roots.iter().map(std::path::PathBuf::from).collect::<Vec<_>>(),
+                s.get().scan_depth,
+            ),
+            Err(_) => return,
+        };
+        let found = discovery::scan_for_projects(&roots, depth);
+        if let Ok(mut r) = reg.lock() {
+            r.apply_discovery(&found);
+            cache::save(&r.cache_file());
+            let snap = r.snapshot();
+            drop(r);
+            let _ = app.emit("devdeck:snapshot", snap);
+        }
+    });
+}
+
+#[tauri::command]
+fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: serde_json::Value) -> Result<Settings, String> {
+    apply_settings(&app, &state, patch)
 }
 
 #[tauri::command]
@@ -156,39 +218,36 @@ async fn refresh(app: AppHandle, state: State<'_, AppState>) -> Result<Snapshot,
 }
 
 #[tauri::command]
-fn add_scan_root(app: AppHandle, state: State<'_, AppState>, dir: String) -> Settings {
-    let next = match state.store.lock() {
-        Ok(mut s) => {
-            let mut settings = s.get().clone();
-            if !settings.scan_roots.iter().any(|r| r.eq_ignore_ascii_case(&dir)) {
-                settings.scan_roots.push(dir);
-            }
-            s.set(settings).clone()
-        }
-        Err(_) => Settings::default(),
-    };
-    if let Ok(mut reg) = state.reg.lock() {
-        reg.update_settings(next.clone());
+fn add_scan_root(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<Settings, String> {
+    let dir = dir.trim().to_string();
+    if dir.is_empty() {
+        return Err("扫描目录不能为空".into());
     }
-    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
-    next
+    let mut roots = state
+        .store
+        .lock()
+        .map(|s| s.get().scan_roots.clone())
+        .unwrap_or_default();
+    if !roots.iter().any(|r| r.eq_ignore_ascii_case(&dir)) {
+        roots.push(dir);
+    }
+    // 存完立刻重扫：旧实现只改设置，用户加完目录要自己去点「刷新」才看得到项目
+    let next = apply_settings(&app, &state, serde_json::json!({ "scanRoots": roots }))?;
+    rescan_in_background(app.clone(), &state);
+    Ok(next)
 }
 
 #[tauri::command]
-fn remove_scan_root(app: AppHandle, state: State<'_, AppState>, dir: String) -> Settings {
-    let next = match state.store.lock() {
-        Ok(mut s) => {
-            let mut settings = s.get().clone();
-            settings.scan_roots.retain(|r| !r.eq_ignore_ascii_case(&dir));
-            s.set(settings).clone()
-        }
-        Err(_) => Settings::default(),
-    };
-    if let Ok(mut reg) = state.reg.lock() {
-        reg.update_settings(next.clone());
-    }
-    let _ = app.emit("devdeck:snapshot", snapshot_of(&state));
-    next
+fn remove_scan_root(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<Settings, String> {
+    let mut roots = state
+        .store
+        .lock()
+        .map(|s| s.get().scan_roots.clone())
+        .unwrap_or_default();
+    roots.retain(|r| !r.eq_ignore_ascii_case(&dir));
+    let next = apply_settings(&app, &state, serde_json::json!({ "scanRoots": roots }))?;
+    rescan_in_background(app.clone(), &state);
+    Ok(next)
 }
 
 #[tauri::command]
@@ -247,6 +306,20 @@ fn open_url(app: AppHandle, url: String) {
     let _ = app.opener().open_url(url, None::<&str>);
 }
 
+/// 打开某个服务落到磁盘的日志文件；文件还没生成（服务没跑过）就打开 logs 目录。
+#[tauri::command]
+fn open_log_file(app: AppHandle, id: String) {
+    let file = config::log_path(&id);
+    let target = if file.exists() {
+        file
+    } else {
+        let dir = config::logs_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    };
+    let _ = app.opener().open_path(target.to_string_lossy().to_string(), None::<&str>);
+}
+
 /// 面板宽度：窄 400（列表）、宽 724（右侧日志）。
 #[tauri::command]
 /// 选中服务时如果窗口太窄，就自动加宽到能并排放下日志（用户之后可以自己拖）
@@ -262,6 +335,27 @@ fn set_wide(window: tauri::WebviewWindow, wide: bool) {
     }
     let height = size.height as f64 / scale;
     let _ = window.set_size(tauri::LogicalSize::new(860.0, height.max(560.0)));
+}
+
+/// 清理模块是个台账，880 宽摆不下「表 + 明细」；进出时把窗口放大/还原。
+/// （服务模块沿用原来的 880 面板尺寸，不动。）
+static CLEANUP_PREV: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+fn set_cleanup_size(window: tauri::WebviewWindow, on: bool) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    if on {
+        if let Ok(size) = window.outer_size() {
+            if let Ok(mut prev) = CLEANUP_PREV.lock() {
+                *prev = Some((size.width as f64 / scale, size.height as f64 / scale));
+            }
+        }
+        let _ = window.set_size(tauri::LogicalSize::new(1180.0, 780.0));
+    } else if let Ok(mut prev) = CLEANUP_PREV.lock() {
+        if let Some((w, h)) = prev.take() {
+            let _ = window.set_size(tauri::LogicalSize::new(w.max(720.0), h.max(480.0)));
+        }
+    }
 }
 
 #[tauri::command]
@@ -326,7 +420,9 @@ fn restore_window_state(window: &tauri::WebviewWindow) -> bool {
         return false;
     };
     let (mx, my, sw, sh, scale) = monitor_bounds(window);
-    let min_w = (720.0 * scale).min(sw);
+    // 面板窄态本来就是 400 逻辑宽，下限按 320 放，窄窗口的尺寸才存得住；
+    // 但边界要按当前显示器原点夹，外接屏在主屏左侧（负坐标）时不能用 0 兜底。
+    let min_w = (320.0 * scale).min(sw);
     let w = (state.width as f64).min(sw).max(min_w);
     let h = (state.height as f64).min(sh).max(240.0 * scale);
     let x = (state.x as f64).clamp(mx, (mx + sw - w).max(mx));
@@ -530,10 +626,41 @@ pub fn timeline(label: &str) {
     }
 }
 
+/// 看门狗：真正的循环在 `tick_loop` 里。任何一处 panic（例如某把锁中毒）都会让那个线程消失，
+/// 旧实现没有任何兜底，于是面板从此不刷新、托盘数字冻结、控制 API 还在但状态永远不动。
+/// 这里 join 它，崩了就记一笔并重新拉起；连续崩太多次才放弃。
 fn spawn_ticker(app: AppHandle, gate: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     std::thread::spawn(move || {
+        let mut restarts: u32 = 0;
+        loop {
+            let app2 = app.clone();
+            let gate2 = gate.clone();
+            let handle = std::thread::spawn(move || tick_loop(app2, gate2));
+            match handle.join() {
+                Ok(()) => return,
+                Err(_) => {
+                    restarts += 1;
+                    applog::log(format!(
+                        "监控线程崩了（第 {restarts} 次），2 秒后自动拉起；详见 crash.log"
+                    ));
+                    if restarts >= 10 {
+                        applog::log("监控线程连续崩 10 次，放弃重启；请重启 DevDeck");
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            }
+        }
+    });
+}
+
+fn tick_loop(app: AppHandle, gate: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    {
         // 头几拍密一点：让首屏与 podman 结果尽快出现，之后回到 1s
         let mut beat: u32 = 0;
+        // 托盘 tooltip / 图标只在内容变化时更新：每拍都 set_tooltip 会和上一次的
+        // 文本叠在一起（「DevDeck · 3/8 运行中 DevDeck · 3/7 运行中」）。
+        let mut tray_key = String::new();
         loop {
             if beat > 0 {
                 let wait = if beat < 16 { 120 } else { 1000 };
@@ -576,13 +703,18 @@ fn spawn_ticker(app: AppHandle, gate: std::sync::Arc<std::sync::atomic::AtomicBo
             let _ = app.emit("devdeck:snapshot", snap.clone());
         }
         let tip = format!("DevDeck · {}/{} 运行中", snap.running_count, snap.total_count);
-        if let Some(tray) = app.tray_by_id("devdeck") {
-            let _ = tray.set_tooltip(Some(&tip));
-            let has_error = snap.groups.iter().flat_map(|g| &g.services).any(|s| s.state == "error");
-            let _ = tray.set_icon(Some(tray_image(has_error)));
+        let has_error = snap.groups.iter().flat_map(|g| &g.services).any(|s| s.state == "error");
+        let key = format!("{tip}|{has_error}");
+        if key != tray_key {
+            tray_key = key;
+            if let Some(tray) = app.tray_by_id("devdeck") {
+                let _ = tray.set_tooltip(Some(&tip));
+                // macOS 用模板图（自动跟随深浅色/菜单栏高亮），其它平台用彩色图。
+                let _ = tray.set_icon(Some(tray_image(has_error)));
+            }
         }
         }
-    });
+    }
 }
 
 #[tauri::command]
@@ -612,6 +744,26 @@ fn clear_app_log() {
     applog::clear();
 }
 
+/// 退出收尾：旧实现完全没有这一步——control.json 留在磁盘上（下次脚本连到死端口）、
+/// 子进程被一起带走却留着 runtimes 记录（下次启动按旧 pid「认领」失败）、状态缓存也来不及写。
+fn shutdown(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let honor = state
+        .store
+        .lock()
+        .map(|s| s.get().ui.stop_commands_on_quit)
+        .unwrap_or(false);
+    if let Ok(mut r) = state.reg.lock() {
+        if honor {
+            r.stop_all_commands();
+            applog::log("退出：已停止 DevDeck 启动的命令服务（设置里勾了「退出时停止所有命令」）");
+        }
+        cache::save(&r.cache_file());
+    }
+    control::shutdown();
+    applog::log("DevDeck 退出");
+}
+
 pub fn run() {
     timeline("进程启动");
     let boot = std::time::Instant::now();
@@ -637,6 +789,25 @@ pub fn run() {
     std::panic::set_hook(Box::new(|info| {
         applog::log(format!("内部错误：{info}"));
         eprintln!("DevDeck panic: {info}");
+        // 落盘：GUI 程序没有控制台，eprintln! 等于丢掉；applog 只在内存里，进程一退出就没了。
+        // 以前 DevDeck 每隔几分钟「凭空消失」却查不到任何现场，就是因为只写了上面这两行。
+        let mut text = format!("=== {} ===\n{info}\n", registry::now_ms());
+        if let Some(loc) = info.location() {
+            text.push_str(&format!("位置：{}:{}:{}\n", loc.file(), loc.line(), loc.column()));
+        }
+        text.push_str("调用栈：\n");
+        text.push_str(&std::backtrace::Backtrace::force_capture().to_string());
+        text.push('\n');
+        let dir = config::user_data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("crash.log"))
+        {
+            use std::io::Write;
+            let _ = f.write_all(text.as_bytes());
+        }
     }));
     let store = config::ConfigStore::load();
     let settings = store.get().clone();
@@ -684,13 +855,23 @@ pub fn run() {
             open_service,
             open_path,
             open_url,
+            open_log_file,
             set_wide,
+            set_cleanup_size,
             hide_panel,
             quit_app,
             get_app_log,
             clear_app_log,
             get_mcp_info,
-            get_platform
+            get_platform,
+            harness::harness_scan,
+            harness::harness_clean,
+            harness::harness_settings,
+            harness::harness_set_settings,
+            harness::harness_last_scan,
+            harness::harness_log_index,
+            harness::harness_log_read,
+            harness::harness_open_log_dir
         ])
         .setup(move |app| {
             mark("setup 进入");
@@ -702,6 +883,8 @@ pub fn run() {
             let handle = app.handle().clone();
             build_tray(&handle)?;
             mark("托盘就绪");
+            harness::start_scheduler(handle.clone());
+            mark("清理调度就绪");
             if let Some(win) = handle.get_webview_window("panel") {
                 if restore_window_state(&win) {
                     PLACED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -795,17 +978,30 @@ pub fn run() {
                 let app_for_open = handle.clone();
                 let app_for_quit = handle.clone();
                 let app_for_refresh = handle.clone();
+                let app_for_settings = handle.clone();
                 let handles = control::Handles {
                     snapshot: Arc::new(move || reg_snap.lock().map(|r| r.snapshot()).unwrap_or_else(|_| Snapshot::default())),
                     act: Arc::new(move |id, action| reg_act.lock().map(|mut r| r.act(id, action)).unwrap_or_else(|_| ActionResult::err("锁坏了"))),
                     logs: Arc::new(move |id, n| reg_logs.lock().map(|r| r.logs(id, n)).unwrap_or_default()),
                     settings: Arc::new(move || store_get.lock().map(|s| s.get().clone()).unwrap_or_default()),
                     set_settings: Arc::new(move |next| {
-                        let saved = store_set.lock().map(|mut s| s.set(next).clone()).unwrap_or_default();
-                        if let Ok(mut r) = reg.lock() {
-                            r.update_settings(saved.clone());
+                        // 控制 API 也走同一条保存路径：校验快捷键、深合并、同步 registry。
+                        // 旧实现直接整表覆盖，MCP 改一个字段就会把别的设置全抹掉。
+                        let patch = match serde_json::to_value(&next) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                applog::log(format!("控制 API 改设置失败（无法序列化）：{e}"));
+                                return store_set.lock().map(|s| s.get().clone()).unwrap_or_default();
+                            }
+                        };
+                        let state = app_for_settings.state::<AppState>();
+                        match apply_settings(&app_for_settings, &state, patch) {
+                            Ok(saved) => saved,
+                            Err(e) => {
+                                applog::log(format!("控制 API 改设置失败：{e}"));
+                                state.store.lock().map(|s| s.get().clone()).unwrap_or_default()
+                            }
                         }
-                        saved
                     }),
                     refresh: Arc::new(move || {
                         let _ = app_for_refresh.emit("devdeck:refresh", ());
@@ -871,6 +1067,11 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("DevDeck 起不来");
+        .build(tauri::generate_context!())
+        .expect("DevDeck 起不来")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                shutdown(app);
+            }
+        });
 }

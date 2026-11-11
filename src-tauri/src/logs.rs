@@ -142,13 +142,103 @@ mod tests {
     }
 }
 
-/// 单个日志文件的上限：超过就不再往后写（避免跑一周变成几个 G），
-/// 读的时候只取尾部，旧内容丢不丢都不影响面板。
+/// 单个日志文件的上限：超过就轮转成 `<name>.1`（覆盖上一份），不静默停写。
+/// 之前是「到了 4MB 直接 return」——面板从此不再更新，且看不出为什么。
 const FILE_CAP: u64 = 4 * 1024 * 1024;
+
+fn rotated_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(".1");
+    std::path::PathBuf::from(s)
+}
+
+/// 字节 → 字符串。子进程在中文 Windows 上吐 GBK 是常态（Python 的 stdout 尤其），
+/// 直接 `from_utf8` 会让整段日志消失，所以：
+/// UTF-8 能用就用 → UTF-16（有 BOM 或大量 NUL）→ 系统代码页（ACP，中文是 936/GBK）→ 最后才 lossy。
+pub fn decode_bytes(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    if bytes.len() >= 2 {
+        if bytes[0] == 0xFF && bytes[1] == 0xFE {
+            return utf16_to_string(&bytes[2..], true);
+        }
+        if bytes[0] == 0xFE && bytes[1] == 0xFF {
+            return utf16_to_string(&bytes[2..], false);
+        }
+        if looks_utf16_le(bytes) {
+            return utf16_to_string(bytes, true);
+        }
+    }
+    ansi_to_string(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).to_string())
+}
+
+fn utf16_to_string(bytes: &[u8], little: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| {
+            if little {
+                u16::from_le_bytes([c[0], c[1]])
+            } else {
+                u16::from_be_bytes([c[0], c[1]])
+            }
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn looks_utf16_le(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(200)];
+    if sample.len() < 4 {
+        return false;
+    }
+    let pairs = sample.len() / 2;
+    let odd_zeros = sample.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
+    pairs > 0 && odd_zeros * 10 >= pairs * 8
+}
+
+#[cfg(windows)]
+fn ansi_to_string(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    const CP_ACP: u32 = 0;
+    let need = unsafe {
+        MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0)
+    };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; need as usize];
+    let written = unsafe {
+        MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), bytes.len() as i32, buf.as_mut_ptr(), need)
+    };
+    if written <= 0 {
+        return None;
+    }
+    buf.truncate(written as usize);
+    Some(String::from_utf16_lossy(&buf))
+}
+
+#[cfg(not(windows))]
+fn ansi_to_string(_bytes: &[u8]) -> Option<String> {
+    None
+}
 
 pub fn append_to_file(path: &std::path::Path, text: &str) {
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() > FILE_CAP {
+            let old = rotated_path(path);
+            let _ = std::fs::remove_file(&old);
+            if std::fs::rename(path, &old).is_ok() {
+                if let Ok(mut fresh) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    use std::io::Write;
+                    let _ = fresh.write_all(
+                        "（日志超过 4MB，已轮转到同名 .1 文件；这里是新文件的开始）\n".as_bytes(),
+                    );
+                }
+            }
             return;
         }
     }
@@ -158,9 +248,30 @@ pub fn append_to_file(path: &std::path::Path, text: &str) {
     }
 }
 
+/// 只读文件尾部（最多回看 512KB），大文件不整篇读；编码走 decode_bytes。
 pub fn read_tail(path: &std::path::Path, n: usize) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let window: u64 = 512 * 1024;
+    let start = meta.len().saturating_sub(window);
+    if start > 0 {
+        let _ = file.seek(SeekFrom::Start(start));
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = decode_bytes(&buf);
     let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && lines.len() > 1 {
+        // 第一行多半是从字符中间切开的
+        lines.remove(0);
+    }
     if lines.len() > n {
         lines = lines.split_off(lines.len() - n);
     }

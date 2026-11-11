@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Harness 清理 · 方向 B · 三段</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{--sans:"Inter","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+        --mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace}
+  body{background:#EFEFEC;font-family:var(--sans);color:#111110;padding:26px 0 34px;display:flex;flex-direction:column;align-items:center}
+  .cap{width:1360px;padding:0 2px 14px;display:flex;align-items:baseline;gap:14px}
+  .cap .n{font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:#5A5A55}
+  .cap h1{font-size:16px;font-weight:600;letter-spacing:-.01em}
+  .cap p{font-size:12px;color:#5A5A55;margin-left:auto}
+
+  .win{--paper:#121210;--ink:#EFEEE8;--hair:#2E2E28;--mut:#9D9D94;--red:#E8402F;--hot:#1C1C18;--sidetitle:#0B0B09;--sidelog:#0E0E0C;
+    width:1360px;height:880px;background:var(--paper);color:var(--ink);border:1px solid var(--hair);
+    display:flex;flex-direction:column;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+
+  .mast{display:flex;align-items:center;gap:10px;padding:12px 16px 10px}
+  .mast .mk{width:9px;height:9px;background:var(--red);flex:none}
+  .mast .wm{font-size:12px;font-weight:700;letter-spacing:.22em}
+  .mods{display:flex;margin-left:26px}
+  .mod{font-size:11px;font-weight:700;letter-spacing:.16em;padding:4px 13px;border:1px solid var(--hair);color:var(--mut)}
+  .mod+.mod{border-left:none}
+  .mod.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .clk{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--mut)}
+  .esc{border:1px solid var(--hair);padding:3px 8px;font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+
+  /* ---- 总量 + 比例条 ---- */
+  .top{display:flex;align-items:flex-end;gap:30px;padding:0 16px 12px}
+  .top .big b{font-size:54px;line-height:.86;font-weight:700;letter-spacing:-.05em;color:var(--red)}
+  .top .big u{text-decoration:none;font-family:var(--mono);font-size:13px;color:var(--mut);margin-left:7px}
+  .meta{display:flex;flex-direction:column;gap:5px;padding-bottom:5px}
+  .meta span{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--mut)}
+  .meta em{font-style:normal;font-size:12.5px;color:var(--ink)}
+  .days{margin-left:auto;display:flex;align-items:center;gap:8px;padding-bottom:5px}
+  .days .lb{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--mut)}
+  .days .seg{display:flex;border:1px solid var(--hair)}
+  .days .seg b{font-family:var(--mono);font-size:12px;font-weight:400;padding:3px 9px;color:var(--mut)}
+  .days .seg b.on{background:var(--ink);color:var(--paper);font-weight:700}
+
+  .ratio{display:flex;height:10px;margin:0 16px 0;border:1px solid var(--ink)}
+  .ratio i{display:block;height:100%}
+  .ratio i+i{border-left:1px solid var(--ink)}
+  .r1{width:44.6%;background:var(--ink)}
+  .r2{width:9%;background:transparent;background-image:repeating-linear-gradient(45deg,var(--ink) 0 1px,transparent 1px 4px)}
+  .r3{flex:1;background:var(--red)}
+
+  /* ---- 三档 ---- */
+  .cols{flex:1;display:flex;min-height:0;margin-top:2px}
+  .col{flex:1;display:flex;flex-direction:column;min-width:0;border-top:2px solid var(--ink)}
+  .col+.col{border-left:1px solid var(--hair)}
+  .col-h{padding:9px 14px 8px;border-bottom:1px solid var(--ink)}
+  .col-h .k{display:flex;align-items:baseline;gap:7px}
+  .col-h .k b{font-size:11px;font-weight:700;letter-spacing:.2em}
+  .col-h .k i{font-family:var(--mono);font-style:normal;font-size:11px;color:var(--red)}
+  .col-h .sm{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+  .col-h .sum{display:flex;align-items:baseline;gap:7px;margin-top:6px}
+  .col-h .sum em{font-style:normal;font-family:var(--mono);font-size:20px;font-weight:700;letter-spacing:-.02em}
+  .col-h .sum s{text-decoration:none;font-size:11px;color:var(--mut)}
+  .col-h .dsc{font-size:11px;color:var(--mut);line-height:1.5;margin-top:5px}
+  .rows{flex:1;overflow:hidden}
+  .hr{display:grid;grid-template-columns:14px 1fr auto;gap:8px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--hair)}
+  .hr .bx{width:11px;height:11px;border:1px solid var(--mut);position:relative;top:1px}
+  .hr .bx.on{background:var(--ink);border-color:var(--ink)}
+  .hr .bx.on:after{content:"";position:absolute;inset:2px;background:var(--paper)}
+  .hr .nm{font-size:12.5px;line-height:1.3}
+  .hr .nm u{display:block;text-decoration:none;font-family:var(--mono);font-size:10px;color:var(--mut);margin-top:2px}
+  .hr .sz{font-family:var(--mono);font-size:11.5px;text-align:right}
+  .hr .sz n{display:block;font-size:9.5px;color:var(--mut);margin-top:2px}
+  .hr.z{opacity:.42}
+
+  /* ---- 右栏 ---- */
+  .right{width:346px;flex:none;border-left:2px solid var(--ink);background:var(--sidelog);display:flex;flex-direction:column;min-height:0}
+  .side-h{display:flex;align-items:baseline;gap:9px;padding:8px 14px;background:var(--sidetitle);border-bottom:1px solid var(--ink)}
+  .side-h b{font-size:11px;font-weight:700;letter-spacing:.18em}
+  .side-h span{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+  .plan{padding:11px 14px 12px;border-bottom:1px solid var(--hair)}
+  .prow{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12px}
+  .prow .lb{color:var(--mut);font-size:11px;width:66px;flex:none}
+  .prow .vl{font-family:var(--mono);font-size:11.5px}
+  .sw{width:13px;height:13px;border:1px solid var(--ink);background:var(--ink);position:relative;margin-left:auto}
+  .sw i{position:absolute;inset:3px;background:var(--paper)}
+  .log-h{display:flex;align-items:baseline;gap:8px;padding:9px 14px 7px}
+  .log-h b{font-size:11px;font-weight:700;letter-spacing:.18em}
+  .log-h a{margin-left:auto;font-size:11px;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+  .logbox{flex:1;margin:0 14px;padding:10px 11px;border:1px solid var(--hair);background:#080806;
+    font-family:var(--mono);font-size:10.5px;line-height:1.75;overflow:hidden;min-height:0}
+  .logbox .t{color:var(--mut)}.logbox .g{color:#4FBF7A}.logbox .r{color:var(--red)}.logbox .hi{color:var(--ink);font-weight:700}
+  .hist{padding:10px 14px;font-size:11px;color:var(--mut);border-top:1px solid var(--hair);line-height:1.9}
+  .hist b{color:var(--ink);font-family:var(--mono)}
+
+  /* ---- 底栏 ---- */
+  .foot{display:flex;align-items:center;gap:12px;padding:10px 16px;border-top:2px solid var(--ink);background:var(--sidetitle)}
+  .foot .sel{font-size:12px;color:var(--mut)}
+  .foot .sel b{font-family:var(--mono);color:var(--ink)}
+  .foot .est{font-family:var(--mono);font-size:13px;color:var(--red);font-weight:700}
+  .foot .btns{margin-left:auto;display:flex;gap:8px}
+  .btn{font-size:11.5px;font-weight:700;letter-spacing:.1em;padding:6px 15px;border:1px solid var(--hair);color:var(--ink);background:none;font-family:var(--sans)}
+  .btn.solid{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .btn.red{border-color:var(--red);color:var(--red)}
+</style></head>
+<body>
+<div class="cap"><span class="n">DIRECTION B</span><h1>按档清扫</h1><p>先按「日志 / 缓存 / 临时」分三档，再在档内挑 harness；顶部比例条一眼看出今天的空间死在哪一档</p></div>
+
+<div class="win">
+  <div class="mast">
+    <span class="mk"></span><span class="wm">DEV DECK</span>
+    <div class="mods"><span class="mod">服务</span><span class="mod on">清理</span><span class="mod">设置</span></div>
+    <span class="clk">15:39</span><span class="esc">ESC</span>
+  </div>
+
+  <div class="top">
+    <div class="big"><b>1.95</b><u>GB</u></div>
+    <div class="meta"><span>可释放</span><em>14,912 文件 · 843 目录 · dry-run 未删除</em></div>
+    <div class="days">
+      <span class="lb">保留</span>
+      <span class="seg"><b>1</b><b>2</b><b class="on">3</b><b>5</b><b>7</b><b>30</b></span>
+      <span class="lb">天</span>
+    </div>
+  </div>
+
+  <div class="ratio"><i class="r1"></i><i class="r2"></i><i class="r3"></i></div>
+
+  <div class="body" style="display:flex;flex:1;min-height:0">
+    <div class="cols">
+      <div class="col">
+        <div class="col-h">
+          <div class="k"><b>日志</b><i>01</i><span class="sm">7 个 harness</span></div>
+          <div class="sum"><em>815.0 MB</em><s>41.8%</s></div>
+          <div class="dsc">run / session 目录、滚动 .log、崩溃报告</div>
+        </div>
+        <div class="rows">
+          <div class="hr"><i class="bx on"></i><span class="nm">QoderCN<u>logs\runs · logs\sessions</u></span><span class="sz">667.7 MB<n>3,258 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">Qoder<u>~\.qoder\logs</u></span><span class="sz">36.8 MB<n>559 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">WorkBuddyAI<u>~\.workbuddy-ai\logs</u></span><span class="sz">11.7 MB<n>245 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">WorkBuddy<u>logs · CrashReport</u></span><span class="sz">73.7 MB<n>120 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">Doubao<u>sdk_storage\log · Monitor</u></span><span class="sz">0.1 MB<n>38 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">dsh<u>~\.dsh\logs</u></span><span class="sz">27.7 KB<n>41 文件</n></span></div>
+          <div class="hr z"><i class="bx"></i><span class="nm">Trae CN<u>%APPDATA%\Trae CN\logs</u></span><span class="sz">0 B<n>115 文件</n></span></div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="col-h">
+          <div class="k"><b>缓存</b><i>02</i><span class="sm">4 个 harness</span></div>
+          <div class="sum"><em>171.6 MB</em><s>8.8%</s></div>
+          <div class="dsc">Cache / Code Cache / GPUCache / ShaderCache，清空不删目录</div>
+        </div>
+        <div class="rows">
+          <div class="hr"><i class="bx on"></i><span class="nm">Qoder<u>Cache · CachedData · Code Cache</u></span><span class="sz">106.0 MB<n>645 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">Trae CN<u>9 个缓存目录</u></span><span class="sz">42.8 MB<n>—</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">QoderCN<u>Cache · GPUCache · Crashpad</u></span><span class="sz">12.7 MB<n>—</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">Doubao<u>User Data 内缓存目录</u></span><span class="sz">10.1 MB<n>—</n></span></div>
+          <div class="hr z"><i class="bx"></i><span class="nm">WorkBuddy<u>未发现缓存目录</u></span><span class="sz">0 B<n>—</n></span></div>
+        </div>
+        <div style="padding:11px 14px;font-size:11px;color:var(--mut);line-height:1.7;border-top:1px solid var(--hair)">
+          白名单驱动：只清空 <span style="font-family:var(--mono);color:var(--ink)">Cache*</span> 这类目录，<br>
+          <span style="font-family:var(--mono);color:var(--ink)">main.sqlite</span> /
+          <span style="font-family:var(--mono);color:var(--ink)">*.vscdb</span> 状态库一律不碰。
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="col-h">
+          <div class="k"><b>临时</b><i>03</i><span class="sm">1 个范围</span></div>
+          <div class="sum"><em>1006.3 MB</em><s>49.4%</s></div>
+          <div class="dsc">%TEMP% 里可安全回收的残留，按 3 天窗口</div>
+        </div>
+        <div class="rows">
+          <div class="hr"><i class="bx on"></i><span class="nm">dsh-ops 执行残留<u>Temp\dsh-ops-niu-exec-*</u></span><span class="sz">4.7 GB<n>6 份 × 313 文件</n></span></div>
+          <div class="hr"><i class="bx on"></i><span class="nm">pytest / tsx 缓存<u>Temp\pytest-of-* · tsx-*</u></span><span class="sz">394.6 MB<n>24,405 文件</n></span></div>
+          <div class="hr z"><i class="bx"></i><span class="nm">安装包 GUID 目录<u>Temp\{D88CBFEC…} 等</u></span><span class="sz">712.0 MB<n>2 文件</n></span></div>
+        </div>
+        <div style="padding:11px 14px;font-size:11px;color:var(--mut);line-height:1.7;border-top:1px solid var(--hair)">
+          dsh-ops 每跑一次命令留一份 ~785 MB 的执行目录，<br>这是本机 Temp 的主要来源。
+        </div>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="side-h"><b>执行计划</b><span>自动 · 开</span></div>
+      <div class="plan">
+        <div class="prow"><span class="lb">频率</span><span class="vl">每天 03:00</span><span class="sw"><i></i></span></div>
+        <div class="prow"><span class="lb">清理范围</span><span class="vl">全部 harness + 临时</span></div>
+        <div class="prow"><span class="lb">保留</span><span class="vl">最近 3 天</span></div>
+        <div class="prow"><span class="lb">扫描</span><span class="vl">执行前扫一次</span></div>
+        <div class="prow"><span class="lb">下次</span><span class="vl" style="color:var(--red)">11-12 03:00</span></div>
+      </div>
+
+      <div class="log-h"><b>最近执行</b><a>全部日志 ›</a></div>
+      <div class="logbox">
+        <div><span class="t">11-10 03:00</span> <span class="hi">完成</span> 释放 1.95 GB</div>
+        <div><span class="t">11-09 03:00</span> <span class="hi">完成</span> 释放 812 MB</div>
+        <div><span class="t">11-08 03:00</span> <span class="hi">完成</span> 释放 2.31 GB</div>
+        <div><span class="t">11-07 03:00</span> <span class="r">部分失败</span> lone_001 占用</div>
+        <div><span class="t">11-06 03:00</span> <span class="hi">完成</span> 释放 1.07 GB</div>
+        <div class="t">—</div>
+        <div><span class="t">11-10 03:00:13</span> QoderCN runs <span class="g">220.0 MB</span></div>
+        <div><span class="t">11-10 03:00:15</span> QoderCN sessions <span class="g">263.6 MB</span></div>
+        <div><span class="t">11-10 03:00:18</span> Temp dsh-ops <span class="g">1006.3 MB</span></div>
+        <div><span class="t">11-10 03:00:21</span> 失败 <span class="r">0</span> · 日志已归档</div>
+      </div>
+      <div class="hist">累计 <b>7</b> 次 · 释放 <b>12.4 GB</b> · 日志保留 <b>30</b> 天</div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span class="sel">已选 <b>9</b> 项</span>
+    <span class="sel">预计释放 <span class="est">1.25 GB</span></span>
+    <span class="sel">· 上次扫描 15:39</span>
+    <span class="btns">
+      <button class="btn">重新扫描</button>
+      <button class="btn">清理所选</button>
+      <button class="btn solid">全部清理</button>
+    </span>
+  </div>
+</div>
+</body></html>

@@ -1,0 +1,751 @@
+{
+  "version": 2,
+  "platforms": [
+    "win",
+    "mac",
+    "linux"
+  ],
+  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。mac 路径按 Electron 惯例登记，待 mac 机器实测校正。",
+  "defaults": {
+    "keepDays": 3,
+    "autoEnabled": true,
+    "autoTime": "03:00"
+  },
+  "cacheDirNames": [
+    "Cache",
+    "Cache_Data",
+    "CachedData",
+    "Code Cache",
+    "GPUCache",
+    "GPUPersistentCache",
+    "ShaderCache",
+    "GrShaderCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GraphiteDawnCache",
+    "component_crx_cache",
+    "extensions_crx_cache",
+    "compile-cache",
+    "image_cache",
+    "optimization_guide_hint_cache_store",
+    "resource_cache",
+    "blob_storage"
+  ],
+  "tempPatterns": [
+    "dsh-ops-niu-exec-*",
+    "pytest-of-*",
+    "tsx-*",
+    "{GUID}"
+  ],
+  "harnesses": [
+    {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "probes": [
+        "{home}/.workbuddy",
+        "{appdata}/WorkBuddy"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.workbuddy/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/WorkBuddy/CrashReport",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{appdata}/WorkBuddy",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{appdata}/WorkBuddy/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{logs}/WorkBuddy",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/WorkBuddy/codebuddy-sessions.vscdb",
+          "why": "会话状态库，删了会丢历史"
+        }
+      ]
+    },
+    {
+      "id": "workbuddyai",
+      "name": "WorkBuddy AI",
+      "probes": [
+        "{home}/.workbuddy-ai"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.workbuddy-ai/logs",
+          "kind": "log",
+          "mode": "entries"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "dsh",
+      "name": "dsh",
+      "probes": [
+        "{home}/.dsh"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.dsh/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/DSH Desk",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "dshdesktop",
+      "name": "DSH Desktop",
+      "probes": [
+        "{appdata}/@deepseek-ai/dsh-desktop"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/@deepseek-ai/dsh-desktop/logs",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{appdata}/@deepseek-ai/dsh-desktop/Crashpad",
+          "kind": "log",
+          "mode": "entries"
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/@deepseek-ai/dsh-desktop/plugin-operations/operations.jsonl",
+          "why": "插件操作台账，不是日志"
+        }
+      ]
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder",
+      "probes": [
+        "{home}/.qoder",
+        "{appdata}/com.qoder.app.stable"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.qoder/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/com.qoder.app.stable/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/com.qoder.app.stable",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        },
+        {
+          "path": "{appdata}/Qoder CN/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "qodercn",
+      "name": "QoderCN",
+      "probes": [
+        "{home}/.qoder-cn",
+        "{appdata}/com.qodercn.app.stable"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.qoder-cn/logs/runs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.qoder-cn/logs/sessions",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.qoder-cn/logs",
+          "kind": "log",
+          "mode": "files",
+          "depth": 0
+        },
+        {
+          "path": "{appdata}/com.qodercn.app.stable/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/com.qodercn.app.stable",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        },
+        {
+          "path": "{appdata}/Qoder/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/com.qodercn.app.stable/main.sqlite",
+          "why": "账号与工作区状态库（>1.3GB），删了要重新登录"
+        },
+        {
+          "path": "{appdata}/com.qodercn.app.stable/remote-control.sqlite",
+          "why": "会话远端控制状态库"
+        },
+        {
+          "path": "{home}/.qoder-cn/repos",
+          "why": "代码仓缓存，删了下次要重新拉"
+        }
+      ]
+    },
+    {
+      "id": "qoderwake",
+      "name": "QoderWake",
+      "probes": [
+        "{home}/.qoderwake-cn"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.qoderwake-cn/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.qoderwake-cn/data/native-cli",
+          "kind": "log",
+          "mode": "logs-scan",
+          "depth": 3,
+          "note": "每个版本 hash 下都有 logs/runs/*.log，逐层扫 logs 目录"
+        },
+        {
+          "path": "{home}/.qoderwake-cn",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "trae",
+      "name": "Trae",
+      "probes": [
+        "{home}/.trae",
+        "{appdata}/Trae"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.trae/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/Trae",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{appdata}/Trae/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "traecn",
+      "name": "Trae CN",
+      "probes": [
+        "{home}/.trae-cn",
+        "{appdata}/Trae CN"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/Trae CN/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/Trae CN/Crashpad",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/Trae CN/monitor",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.trae-cn/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/Trae CN",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        },
+        {
+          "path": "{appdata}/Trae CN/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{logs}/Trae CN",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/Trae CN/ModularData/ai-agent/database.db",
+          "why": "AI 会话状态库（603MB），删了丢历史"
+        },
+        {
+          "path": "{home}/.trae-cn/memory",
+          "why": "项目记忆与逐日会话小结"
+        }
+      ]
+    },
+    {
+      "id": "doubao",
+      "name": "Doubao",
+      "probes": [
+        "{localappdata}/Doubao/User Data",
+        "{appdata}/Doubao"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/Doubao/User Data/sdk_storage/log",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{localappdata}/Doubao/User Data/Monitor",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{localappdata}/Doubao/User Data/Crashpad",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{localappdata}/Doubao/User Data",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2
+        },
+        {
+          "path": "{appdata}/Doubao/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{logs}/Doubao",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{localappdata}/Doubao/User Data/Default",
+          "why": "LevelDB 状态（000003.log 不是日志，是数据库日志）"
+        },
+        {
+          "path": "{localappdata}/Doubao/User Data/sandbox_runtime",
+          "why": "沙箱运行时，删了要重装组件"
+        }
+      ],
+      "note": "User Data 根下大量 .log 是 LevelDB 的 WAL，不是应用日志，绝不能按后缀删"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "probes": [
+        "{appdata}/ai.opencode.desktop",
+        "{localappdata}/opencode"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/ai.opencode.desktop/logs",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{appdata}/ai.opencode.desktop/Crashpad",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/ai.opencode.desktop",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        },
+        {
+          "path": "{appdata}/ai.opencode.desktop/logs",
+          "kind": "log",
+          "mode": "files",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "probes": [
+        "{home}/.codex",
+        "{home}/Documents/Codex"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.codex/log",
+          "kind": "log",
+          "mode": "files"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "probes": [
+        "{home}/.claude"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.claude/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.claude/debug",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{home}/.claude/shell-snapshots",
+          "kind": "log",
+          "mode": "files"
+        }
+      ],
+      "keep": [
+        {
+          "path": "{home}/.claude/projects",
+          "why": "会话记录（jsonl 对话），删了没法 --resume"
+        },
+        {
+          "path": "{home}/.claude/skills",
+          "why": "技能文件"
+        }
+      ]
+    },
+    {
+      "id": "qianwen",
+      "name": "千问",
+      "probes": [
+        "{appdata}/tongyi",
+        "{appdata}/Qianwen"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/tongyi/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/tongyi/ulog",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/tongyi/crashDumps",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/tongyi",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        },
+        {
+          "path": "{appdata}/tongyi/logs",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "zcode",
+      "name": "ZCode",
+      "probes": [
+        "{home}/.zcode",
+        "{appdata}/ZCode"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.zcode/cli/log",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{home}/.zcode/v2/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.zcode/cli/plugins/cache",
+          "kind": "cache",
+          "mode": "cache"
+        },
+        {
+          "path": "{home}/.zcode/v2/cache",
+          "kind": "cache",
+          "mode": "cache"
+        },
+        {
+          "path": "{appdata}/ZCode/session",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2
+        }
+      ],
+      "keep": [
+        {
+          "path": "{home}/.zcode/cli/plugins",
+          "why": "已安装插件本体，只清其中的 cache 目录"
+        }
+      ]
+    },
+    {
+      "id": "pi",
+      "name": "PI",
+      "probes": [
+        "{home}/.pi"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.pi/agent/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.pi/logs",
+          "kind": "log",
+          "mode": "entries"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "codebuddy",
+      "name": "CodeBuddy",
+      "probes": [
+        "{home}/.codebuddy",
+        "{home}/.codebuddycn",
+        "{appdata}/CodeBuddy CN"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/CodeBuddy CN/CrashReport/reports",
+          "kind": "log",
+          "mode": "files"
+        },
+        {
+          "path": "{appdata}/CodeBuddy CN/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.codebuddy/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{home}/.codebuddycn/logs",
+          "kind": "log",
+          "mode": "entries"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "ima",
+      "name": "ima.copilot",
+      "probes": [
+        "{localappdata}/ima.copilot"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/ima.copilot/User Data/bugly/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{localappdata}/ima.copilot/User Data/Crashpad",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{localappdata}/ima.copilot/User Data",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "workbuddyext",
+      "name": "WorkBuddy 扩展",
+      "probes": [
+        "{localappdata}/WorkBuddyExtension"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/WorkBuddyExtension/Logs",
+          "kind": "log",
+          "mode": "files"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "coze",
+      "name": "Coze",
+      "probes": [
+        "{appdata}/Coze"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/Coze/monitor",
+          "kind": "log",
+          "mode": "entries"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "baidudazi",
+      "name": "百度搭子",
+      "probes": [
+        "{localappdata}/BaiduDazi",
+        "{appdata}/BaiduDazi",
+        "{home}/Documents/BaiduDazi"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/BaiduDazi/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/BaiduDazi/logs",
+          "kind": "log",
+          "mode": "entries"
+        },
+        {
+          "path": "{appdata}/BaiduDazi",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "temp",
+      "name": "系统临时",
+      "probes": [
+        "{temp}"
+      ],
+      "entries": [
+        {
+          "path": "{temp}",
+          "kind": "temp",
+          "mode": "temp",
+          "note": "只删白名单模式命中的子项"
+        }
+      ],
+      "keep": []
+    }
+  ]
+}
