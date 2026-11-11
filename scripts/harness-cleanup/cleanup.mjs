@@ -341,6 +341,35 @@ function planEntry(entry, cutoff, rules, keepKeys) {
   const localKeep = isKept(root, keepKeys) ? null : keepKeys;
   const done = (missing) => ({ units, scan, missing, localKeep });
 
+  // protectSymlinkTargets：像 GitKrakenCLI/versions 这种「当前版本由一个符号链接指认」的目录，
+  // 链接指向的那份正在被使用，绝不能当历史残留删掉。先把根下符号链接的指向收集起来。
+  let symlinkTargets = null;
+  if (entry.protectSymlinkTargets) {
+    symlinkTargets = new Set();
+    // 链接不一定和被扫目录同层：GitKraken 的 gk-insiders 在 GitKrakenCLI/，指向 versions/ 里面。
+    // 连父目录一起扫；目标及其各级祖先（到 root 为止）全部入集合。
+    for (const dir of [path.dirname(root), root]) {
+      try {
+        for (const e of fs.readdirSync(lp(dir), { withFileTypes: true })) {
+          if (!e.isSymbolicLink()) continue;
+          try {
+            let t = path.normalize(fs.realpathSync(lp(path.join(dir, e.name))));
+            const stop = path.normalize(root);
+            for (;;) {
+              symlinkTargets.add(normKey(t));
+              if (t === stop || path.dirname(t) === t) break;
+              t = path.dirname(t);
+            }
+          } catch {
+            /* 悬空链接：指向不存在的东西，不用保护 */
+          }
+        }
+      } catch {
+        /* 读不了目录就跳过这一层 */
+      }
+    }
+  }
+
   // logs-scan：根目录下面套了几层（每个版本一个 hash、每个产品一个目录），
   // 真正的日志在更深的 logs/ 里。先按名字找到所有 logs 目录，再对它们的子项逐个按 mtime 判定。
   if (mode === 'logs-scan') {
@@ -369,6 +398,16 @@ function planEntry(entry, cutoff, rules, keepKeys) {
       if (mode === 'temp' && !matchTemp(e.name, entry.patterns && entry.patterns !== 'inherit' ? entry.patterns : rules.tempPatterns)) continue;
       const full = path.join(root, e.name);
       if (isKept(full, localKeep)) continue;
+      if (symlinkTargets) {
+        // 这个子项是符号链接指向的「在用版本」：整项保护
+        let real = null;
+        try {
+          real = normKey(fs.realpathSync(lp(full)));
+        } catch {
+          /* 解析不了就正常走 */
+        }
+        if (real && symlinkTargets.has(real)) continue;
+      }
       const w = e.isDirectory()
         ? walk(full, cutoff, undefined, localKeep)
         : (() => {

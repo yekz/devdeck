@@ -1,11 +1,11 @@
 {
-  "version": 4,
+  "version": 5,
   "platforms": [
     "win",
     "mac",
     "linux"
   ],
-  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 update-scan（安装包缓存）并实测校正了更新缓存路径。 v4：keep 真正生效；去掉重复条目；豆包/DSH/Codex 的 macOS 缓存补上；{caches} 接入 Codex。",
+  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 updater-scan（安装包缓存）。v4：keep 真正生效；去掉重复条目；豆包/DSH/Codex 的 macOS 缓存补上；{caches} 接入 Codex。v5：按本机审计扩展常见应用（飞书/微信开发者工具/千帆/zspace/B站/GitKraken/GoogleUpdater/Homebrew/微信输入法/Adobe 遥测/百度网盘/手机管家），新增 protectSymlinkTargets（符号链接指向的在用版本不删），共享开发缓存以 risk=confirm 纳入。",
   "defaults": {
     "keepDays": 3,
     "autoEnabled": true,
@@ -29,7 +29,13 @@
     "image_cache",
     "optimization_guide_hint_cache_store",
     "resource_cache",
-    "blob_storage"
+    "blob_storage",
+    "WeappCache",
+    "WeappVendor",
+    "WeappForeignPkgs",
+    "WeappPlugin",
+    "aha",
+    "DawnCache"
   ],
   "tempPatterns": [
     "dsh-ops-niu-exec-*",
@@ -820,6 +826,15 @@
           "os": [
             "win"
           ]
+        },
+        {
+          "path": "{appdata}/com.netease.uuremote.updater/download",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "网易 UU 远程的历史版本 .pkg",
+          "os": [
+            "mac"
+          ]
         }
       ],
       "keep": []
@@ -836,6 +851,473 @@
           "kind": "temp",
           "mode": "temp",
           "note": "只删白名单模式命中的子项"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "lark",
+      "name": "飞书 LarkShell",
+      "probes": [
+        "{appdata}/LarkShell"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/LarkShell/update",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "更新包缓存 update.noindex / update_downloading",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/LarkShell",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "note": "aha 内核缓存（按 mtime 逐个判定）",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/LarkShell/GrShaderCache",
+          "kind": "cache",
+          "mode": "files",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/LarkShell/GraphiteDawnCache",
+          "kind": "cache",
+          "mode": "files",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/LarkShell/sdk_storage",
+          "why": "IM 消息与文件存储"
+        },
+        {
+          "path": "{appdata}/LarkShell/sandbox_runtime",
+          "why": "小程序运行数据"
+        },
+        {
+          "path": "{appdata}/LarkShell/PC_Gadget",
+          "why": "组件缓存，删了会重新拉"
+        }
+      ]
+    },
+    {
+      "id": "wechatdevtools",
+      "name": "微信开发者工具",
+      "probes": [
+        "{appdata}/微信开发者工具"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/微信开发者工具",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "note": "WeappCache/Vendor/ForeignPkgs/Plugin 等",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/微信开发者工具",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/微信开发者工具/Partitions",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "risk": "confirm",
+          "depth": 1,
+          "note": "含小程序调试会话数据，默认只展示",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "qianfan",
+      "name": "千帆 qianfan-desktop-app",
+      "probes": [
+        "{appdata}/qianfan-desktop-app"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/qianfan-desktop-app/log",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/qianfan-desktop-app",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/qianfan-desktop-app/lightsandbox",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "沙箱镜像，删了会重新下载",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "zspace",
+      "name": "zspace",
+      "probes": [
+        "{appdata}/zspace"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/zspace",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/zspace/logs",
+          "kind": "log",
+          "mode": "files",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "bilibili",
+      "name": "哔哩哔哩桌面版",
+      "probes": [
+        "{appdata}/bilibili"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/bilibili",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/bilibili/resource",
+          "why": "播放器资源包"
+        },
+        {
+          "path": "{appdata}/bilibili/databases",
+          "why": "本地数据库"
+        }
+      ]
+    },
+    {
+      "id": "gitkraken",
+      "name": "GitKraken CLI",
+      "probes": [
+        "{appdata}/GitKrakenCLI"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/GitKrakenCLI/versions",
+          "kind": "cache",
+          "mode": "entries",
+          "protectSymlinkTargets": true,
+          "note": "历史版本残留，符号链接指向的在用版本自动保护",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/GitKrakenCLI/sessions",
+          "why": "会话数据"
+        }
+      ]
+    },
+    {
+      "id": "googleupdater",
+      "name": "GoogleUpdater",
+      "probes": [
+        "{appdata}/Google/GoogleUpdater"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/Google/GoogleUpdater/crx_cache",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "历史 crx 更新包",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "homebrew",
+      "name": "Homebrew",
+      "probes": [
+        "{caches}/Homebrew"
+      ],
+      "entries": [
+        {
+          "path": "{caches}/Homebrew/downloads",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "已装 bottle 的 tar.gz 与 manifest",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "wetype",
+      "name": "微信输入法",
+      "probes": [
+        "{appdata}/WeType"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/WeType/DictUpdate",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "词库更新包",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/WeType/userDict",
+          "why": "用户自造词"
+        }
+      ]
+    },
+    {
+      "id": "adunamis",
+      "name": "Adobe 遥测队列",
+      "probes": [
+        "{appdata}/com.adobe.dunamis"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/com.adobe.dunamis",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "xmpclient",
+      "name": "XMPlayer 缓存",
+      "probes": [
+        "{caches}/xmpclient"
+      ],
+      "entries": [
+        {
+          "path": "{caches}/xmpclient",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "baidunetdisk",
+      "name": "百度网盘",
+      "probes": [
+        "{appdata}/baidunetdisk"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/baidunetdisk",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "pcsuite",
+      "name": "腾讯手机管家",
+      "probes": [
+        "{appdata}/pcsuite"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/pcsuite/log",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "devcaches",
+      "name": "共享开发缓存",
+      "probes": [
+        "{home}/.npm",
+        "{caches}/pnpm",
+        "{home}/.cache"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.cache/uv/archive-v0",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "uv 解包后的包仓库，删后按需重下",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.cache/uv",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "risk": "confirm",
+          "note": "uv 的 simple/wheels 索引",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.npm/_cacache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "note": "npm 内容寻址缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/pnpm",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 6,
+          "risk": "confirm",
+          "note": "pnpm 元数据与内容缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/Cypress",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "note": "Cypress 浏览器二进制缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/node-gyp",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "node-gyp 头文件缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.cache/chrome-devtools-mcp",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.node-llama-cpp/models",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "本地大模型权重",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/Adobe",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "Adobe CCX Welcome 等安装残留",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/Squeezer/node",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "Squeezer 捆绑的 node 运行时，删了按需重下",
+          "os": [
+            "mac"
+          ]
         }
       ],
       "keep": []

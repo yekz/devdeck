@@ -278,3 +278,32 @@ v4 是一次「把深度调查的结论落地」的版本：`keep` 真正生效�
 - 共享开发缓存（`~/.npm` 729 MB、`~/Library/Caches/Cypress` 642 MB、`pnpm` 311 MB、`node-gyp` 125 MB）没有纳入：它们不属于任何一个 harness，删了要重新下载，属于「你自己决定」而不是「顺手清掉」。要的话单独加一类 `dev-caches` 并默认需确认。
 - `~/Downloads` 里的安装包同理：风险太高，不做自动清理。
 - mac 上 `{appdata}` 与 `{localappdata}` 是同一个目录，`display()` 回显时统一写成 `{appdata}`，路径本身没错，只是看不出原本写的是哪个令牌。
+
+## 19. 规则 v5：常见应用全面审计（2026-11-12 第二轮，macOS 实测）
+
+按「这台电脑里常见的应用日志/缓存还有哪些能清」重新扫了一遍 `{appdata}`/`{caches}` 前几大目录，逐个核实结构与活跃度（`find -newermt` 计数），新增 14 个 mac-only harness：
+
+| harness | 清什么 | 实测 |
+|---|---|---|
+| lark 飞书 | `update`（更新包 1.8G）、`{caches}/LarkShell/aha` 内核缓存、GPU 着色器缓存；keep sdk_storage/sandbox_runtime/PC_Gadget | 2.43 GB |
+| wechatdevtools 微信开发者工具 | hash 目录里的 WeappCache/Vendor/ForeignPkgs/Plugin（含 255 MB 的 devtools dmg）；Partitions 为 confirm（含小程序调试会话） | 1.11 GB |
+| qianfan 千帆 | `log` 198 MB + Electron 缓存；lightsandbox 为 confirm | 258 MB + 544 MB confirm |
+| zspace | cache-scan + `logs` files（main.log 15 MB 这类） | 468 MB |
+| bilibili | cache-scan；keep resource/databases | 249 MB |
+| gitkraken | `versions` 历史版本（4 份 ×45 MB），符号链接在用的那份自动保护 | 135 MB（3 份） |
+| googleupdater | 只点名 `crx_cache`（整目录 entries 会被活跃的 updater.log 屏蔽；files 会误删 prefs.json） | 292 MB |
+| homebrew | `{caches}/Homebrew/downloads`（bottle tar.gz + manifest） | 335 MB |
+| wetype 微信输入法 | `DictUpdate` 词库更新包；keep userDict | 173 MB |
+| adunamis | Adobe 遥测 GUID 队列 | 205 MB |
+| xmpclient | pending 里的旧安装包 zip | 164 MB |
+| baidunetdisk | cache-scan | 25 MB |
+| pcsuite | `log` entries | 28 MB |
+| devcaches | 共享开发缓存（uv archive-v0 1.1 GB、npm _cacache 333 MB、node-llama-cpp models 318 MB、chrome-devtools-mcp 213 MB、node-gyp 125 MB、Adobe CCX 151 MB、Squeezer node 141 MB、pnpm、Cypress）——**全部 `risk:"confirm"`**，默认只展示不动手 | 2.4 GiB confirm |
+
+引擎配套改动：
+- `protectSymlinkTargets` 修正：链接可能不在被扫目录那一层（GitKraken 的 `gk-insiders` 在父目录），现在连父目录一起扫，并把目标及其各级祖先（到 root 为止）全部入集合。实测 4 个版本只剩 3 个历史版本，在用版本被保护。
+- `devcaches` 的 `files` 条目按真实结构定 depth（npm content-v2 是 4 层、uv archive-v0 直接 entries、pnpm v12 6 层）。
+
+刻意不碰的：`Quark`/`Chrome`/`Safari` 浏览器缓存（391 MB，删了丢登录态与离线页）、`~/Downloads`（1.1 GB，用户文件）、`~/Library/Containers`、`clash-verge` 的 geoip 库、`SketchUp` 整目录（同级有 .lic 授权文件，只 WebCache 一个名字没进通用 cacheDirNames，量小 47 MB 放弃）、微信开发者工具 Partitions 默认不删（2.5 GB 但含用户小程序调试数据，走 confirm）。
+
+规则版本 4 → 5，harness 23 → 37；本机 `--scan --keep-days 3`：**reclaim 1.79 GB → 7.72 GB，另有 2.88 GB confirm 项**。
