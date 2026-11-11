@@ -1,11 +1,11 @@
 {
-  "version": 3,
+  "version": 4,
   "platforms": [
     "win",
     "mac",
     "linux"
   ],
-  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 update-scan（安装包缓存）并实测校正了更新缓存路径。",
+  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 update-scan（安装包缓存）并实测校正了更新缓存路径。 v4：keep 真正生效；去掉重复条目；豆包/DSH/Codex 的 macOS 缓存补上；{caches} 接入 Codex。",
   "defaults": {
     "keepDays": 3,
     "autoEnabled": true,
@@ -144,6 +144,13 @@
           "path": "{appdata}/@deepseek-ai/dsh-desktop/Crashpad",
           "kind": "log",
           "mode": "entries"
+        },
+        {
+          "path": "{appdata}/@deepseek-ai/dsh-desktop",
+          "mode": "cache-scan",
+          "depth": 1,
+          "kind": "cache",
+          "note": "Electron 缓存（Cache / Code Cache / GPUCache 等），mac 与 Windows 同名同层"
         }
       ],
       "keep": [
@@ -343,14 +350,6 @@
           "depth": 1
         },
         {
-          "path": "{appdata}/Trae CN/logs",
-          "kind": "log",
-          "mode": "entries",
-          "os": [
-            "mac"
-          ]
-        },
-        {
           "path": "{logs}/Trae CN",
           "kind": "log",
           "mode": "entries",
@@ -381,23 +380,35 @@
         {
           "path": "{localappdata}/Doubao/User Data/sdk_storage/log",
           "kind": "log",
-          "mode": "files"
+          "mode": "files",
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{localappdata}/Doubao/User Data/Monitor",
           "kind": "log",
-          "mode": "entries"
+          "mode": "entries",
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{localappdata}/Doubao/User Data/Crashpad",
           "kind": "log",
-          "mode": "entries"
+          "mode": "entries",
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{localappdata}/Doubao/User Data",
           "kind": "cache",
           "mode": "cache-scan",
-          "depth": 2
+          "depth": 2,
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{appdata}/Doubao/logs",
@@ -414,6 +425,34 @@
           "os": [
             "mac"
           ]
+        },
+        {
+          "path": "{appdata}/Doubao",
+          "mode": "cache-scan",
+          "depth": 1,
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "mac 上的 GPU/着色器缓存（GraphiteDawnCache / ShaderCache / GrShaderCache）"
+        },
+        {
+          "path": "{appdata}/Doubao/gecko_cache",
+          "mode": "entries",
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "Gecko 资源更新缓存，删了下次启动重新下发"
+        },
+        {
+          "path": "{appdata}/Doubao/hot_fix",
+          "mode": "entries",
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "热更新包缓存"
         }
       ],
       "keep": [
@@ -423,6 +462,14 @@
         },
         {
           "path": "{localappdata}/Doubao/User Data/sandbox_runtime",
+          "why": "沙箱运行时，删了要重装组件"
+        },
+        {
+          "path": "{appdata}/Doubao/Default",
+          "why": "Chromium 配置与本地状态（mac 上不是 User Data/ 那层）"
+        },
+        {
+          "path": "{appdata}/Doubao/sandbox_runtime",
           "why": "沙箱运行时，删了要重装组件"
         }
       ],
@@ -451,14 +498,6 @@
           "kind": "cache",
           "mode": "cache-scan",
           "depth": 1
-        },
-        {
-          "path": "{appdata}/ai.opencode.desktop/logs",
-          "kind": "log",
-          "mode": "files",
-          "os": [
-            "mac"
-          ]
         }
       ],
       "keep": []
@@ -475,6 +514,16 @@
           "path": "{home}/.codex/log",
           "kind": "log",
           "mode": "files"
+        },
+        {
+          "path": "{caches}/Codex",
+          "mode": "cache-scan",
+          "depth": 2,
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "~/Library/Caches/Codex/Default 下的 Cache / Code Cache"
         }
       ],
       "keep": []
@@ -541,14 +590,6 @@
           "kind": "cache",
           "mode": "cache-scan",
           "depth": 1
-        },
-        {
-          "path": "{appdata}/tongyi/logs",
-          "kind": "log",
-          "mode": "entries",
-          "os": [
-            "mac"
-          ]
         }
       ],
       "keep": []

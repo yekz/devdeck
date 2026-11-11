@@ -191,6 +191,10 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 
 `PLATFORM` 已有 `linux` 分支：`{appdata}` 回落 `~/AppData/Roaming` 之类并不正确，需要给 Linux 补 `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `XDG_STATE_HOME` 三行，规则条目再加一套 `os: ["linux"]`。目前不承诺 Linux。
 
+## 12.4 规则 v4（2026-11-12）
+
+v4 是一次「把深度调查的结论落地」的版本：`keep` 真正生效（此前只写进 JSON 给界面看，删除时完全不看，靠 `PROTECTED_EXT` 兜底）、去掉三条重复条目、豆包/DSH Desktop/Codex 的 macOS 路径补齐、体积改用 `st_blocks`、遍历截断不再静默。详见 §18。
+
 ## 13. 规则 v2（2026-11-11 晚）
 
 用户把功能收窄成「只清 harness 自己一直膨胀的日志类数据」，据此重写 `harness-rules.json`：
@@ -247,17 +251,30 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 | `~/Downloads` 的 .dmg/.pkg/.zip | 1.1 GiB | RISKY，不做自动清理 |
 | `~/.npm`、`~/Library/Caches/Cypress`、`pnpm`、`node-gyp` | ~1.8 GiB | 共享开发缓存，删了要重下，不做 |
 
-引擎已知缺陷（读码确认，未在运行时验证 `--clean` 行为）：
+### v4 落地了什么（2026-11-12）
 
-- `keep` 只填进 JSON、不参与 `applyUnits`，实际不生效；`probes` 只驱动 status、不过滤清理。
-- `entries` 模式「最新文件在窗口内就整项跳过」（newest-masking），会让一个刚写过的日志目录整个免疫。
-- 体积用 `lstat.size` 而非 `st_blocks * 512`，对稀疏文件略偏小。
-- `risk: 'confirm'` 机制在（`--include-confirm` + 界面「包含需确认项」），但 v2 起没有任何规则用它。
-- 单次遍历 guard 40 万文件，超了静默截断。
+调查结论不是只写在这里 —— 下面这些已经改进规则/引擎：
 
-## 16. 界面第二批（同一天）
+| 发现 | 处置 |
+| --- | --- |
+| `keep` 只写进 JSON、删除时完全不看（**真·数据丢失风险**，例如 QoderCN 的 2.7 GB `main.sqlite` 只靠 `PROTECTED_EXT` 挡着） | 生效：`walk` 跳过保留项、`entries` 模式遇到目录内压着保留项就整项不动、`applyUnits` 再拦一道。语义是「keep 只挡顺带扫到的旁支」——规则显式点名一条落在保留目录里的条目（如 `~/.zcode/cli/plugins/cache`）照样执行 |
+| 三条重复条目（Trae CN / OpenCode / 千问的 logs 各登记了「无约束 + mac-only」两份） | 删掉 mac-only 那份（`{appdata}` 在 mac 上本来就指向 Application Support，无约束那条已经覆盖） |
+| 豆包 4 条 `{localappdata}/Doubao/User Data/...` 在 mac 上指向不存在的目录 | 标成 `os:["win"]`；mac 补 `cache-scan {appdata}/Doubao`（GPU 缓存）+ `gecko_cache` + `hot_fix`，并把 `Default` / `sandbox_runtime` 加进 keep。mac 上从 0 变成可清 436 MB |
+| DSH Desktop 唯一的缓存条目是 win-only，mac 上它自己 57 MB 缓存永远不清 | 补 `cache-scan {appdata}/@deepseek-ai/dsh-desktop`（无 os 限制，两端共用同一层） |
+| `{caches}` 令牌零使用 | 接上：installers harness（`updater-scan`）+ Codex 的 `{caches}/Codex` |
+| 体积用 `st_size` | 改 `st_blocks * 512`（Windows 仍用 size），和 `du` 对得上；可清总体积从 1.21 GB 变 1.27 GB |
+| 遍历超过 40 万文件静默截断 | 不再静默：`totals.truncated` + 每条 entry 的 `truncated` 都会报出来 |
 
-- **体积地图**（方向 B 定稿）：台账上方一排块，面积 ∝ 可释放体积，按体积降序；最大块红色、中块 ink、占比 < 3% 的并成「其余 N 项」。点一块就在右栏看明细。
-- **行内对比条**：台账「可释放」列下加一道横条，以最大那一行为满格，纯 ink，悬停给出「占最大项百分比 + 日志/缓存/临时构成」。
-- **设置分三个二级 tab**：服务（扫描根目录/深度/Podman/探活/自启动/自愈）、清理（保留天数/每日自动/时间/上次执行/日志目录/脚本目录）、通用（外观/快捷键/应用）。清理 tab 与清理面板共用同一份 `cleanup-settings.json`。
-- 清理面板：单条清理后按 id 合并回整张表（不再塌成一行）；台账行不再显示目录，明细里的路径整行可点（先按 `homeDir/dataDir/localDataDir/tempDir` 展开 `~`、`%APPDATA%` 再交给 `open_path`，因为后者不展开环境变量）；左右两栏可拖拽（260–560，宽度记在 localStorage）；切换模块不再改窗口尺寸。
+规则版本 3 → 4，harness 仍 23 个；本机可清从 **1.21 GB → 1.79 GB**。
+
+### 刻意没改的三处
+
+- **`entries` 模式的 newest-masking**（目录里只要有一个文件在保留窗口内就整项跳过）：这是模式本身的语义（不切碎跨天的会话），不是 bug。要「清掉活跃目录里的旧文件」就用 `files` 模式，它本来就是逐文件判定。
+- **`probes` 不参与清理过滤**：`probes` 只回答「装没装」。反过来用它会坏事 —— 卸载后留下的日志残留正是最该清的，按 probe 过滤等于永远不清。
+- **`risk: 'confirm'` 机制闲置**：机制在（`--include-confirm` + 界面「包含需确认项」），但当前没有规则值得让用户二次确认 —— 删的都是 app 自己可再生的缓存。
+
+### 引擎仍存的已知限制
+
+- 共享开发缓存（`~/.npm` 729 MB、`~/Library/Caches/Cypress` 642 MB、`pnpm` 311 MB、`node-gyp` 125 MB）没有纳入：它们不属于任何一个 harness，删了要重新下载，属于「你自己决定」而不是「顺手清掉」。要的话单独加一类 `dev-caches` 并默认需确认。
+- `~/Downloads` 里的安装包同理：风险太高，不做自动清理。
+- mac 上 `{appdata}` 与 `{localappdata}` 是同一个目录，`display()` 回显时统一写成 `{appdata}`，路径本身没错，只是看不出原本写的是哪个令牌。

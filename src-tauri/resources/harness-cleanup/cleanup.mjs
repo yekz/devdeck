@@ -136,6 +136,37 @@ function statSafe(p) {
   }
 }
 
+/**
+ * 一个文件实际占多少空间。unix 上用 st_blocks * 512（和 du 一致，稀疏/小文件才是真的），
+ * Windows 的 blocks 没意义，退回 st_size。
+ */
+function sizeOf(st) {
+  if (!st) return 0;
+  if (!IS_WIN && typeof st.blocks === 'number' && st.blocks > 0 && st.blocks * 512 >= st.size) {
+    return st.blocks * 512;
+  }
+  return st.size;
+}
+
+/** 比较用的路径键：小写、去掉尾部分隔符 */
+function normKey(p) {
+  return p.replace(/[\\/]+$/, '').toLowerCase();
+}
+
+/**
+ * keep 列表里的路径（文件或整棵目录）不该被删，也不该被算进可释放体积。
+ * 以前 keep 只写进 JSON 给界面看，实际删除完全不看它 —— 这里开始真的生效。
+ */
+function isKept(p, keepKeys) {
+  if (!keepKeys || !keepKeys.size) return false;
+  const key = normKey(p);
+  if (keepKeys.has(key)) return true;
+  for (const k of keepKeys) {
+    if (key.startsWith(k + '/') || key.startsWith(k + '\\')) return true;
+  }
+  return false;
+}
+
 // ── 安全边界 ────────────────────────────────────────────────────────────────
 const PROTECTED_EXT = new Set(['.sqlite', '.sqlite3', '.vscdb', '.db', '.db-wal', '.db-shm']);
 const PROTECTED_DIRS = new Set(['local storage', 'session storage', 'network', 'indexeddb']);
@@ -170,14 +201,30 @@ function isDeletableRoot(p) {
  * 统计一棵树的体积/文件数/最新 mtime，顺带按 cutoff 分出「要删的旧文件」。
  * 不跟随符号链接与 junction（防止一个 junction 把删除带出边界）。
  */
-function walk(root, cutoff, maxDepth) {
-  const res = { files: 0, bytes: 0, newest: 0, oldFiles: [], oldBytes: 0, hasProtected: false, oldHasProtected: false };
+function walk(root, cutoff, maxDepth, keepKeys) {
+  // keep 只挡「顺带扫到的旁支」：如果这次遍历的根自己就在 keep 里，
+  // 说明规则显式点名了这一块（比如 plugins/cache 压在被保留的 plugins 下面），按规则执行。
+  const guardKeep = isKept(root, keepKeys) ? null : keepKeys;
+  const res = {
+    files: 0,
+    bytes: 0,
+    newest: 0,
+    oldFiles: [],
+    oldBytes: 0,
+    hasProtected: false,
+    oldHasProtected: false,
+    hasKept: false,
+    truncated: false,
+  };
   // 深度必须跟着队列里每个目录走，不能用一个全局计数器（那样兄弟目录会互相吃掉额度）
   const dirs = [{ dir: root, level: 0 }];
   let guard = 0;
   while (dirs.length) {
     const { dir, level } = dirs.pop();
-    if (++guard > 400000) break;
+    if (++guard > 400000) {
+      res.truncated = true;
+      break;
+    }
     let entries;
     try {
       entries = fs.readdirSync(lp(dir), { withFileTypes: true });
@@ -187,6 +234,10 @@ function walk(root, cutoff, maxDepth) {
     for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isSymbolicLink()) continue;
+      if (isKept(full, guardKeep)) {
+        res.hasKept = true;
+        continue;
+      }
       if (e.isDirectory()) {
         if (isProtectedPath(full)) res.hasProtected = true;
         if (maxDepth === undefined || level < maxDepth) dirs.push({ dir: full, level: level + 1 });
@@ -195,15 +246,16 @@ function walk(root, cutoff, maxDepth) {
       if (!e.isFile()) continue;
       const st = statSafe(full);
       if (!st) continue;
+      const bytes = sizeOf(st);
       res.files++;
-      res.bytes += st.size;
+      res.bytes += bytes;
       if (st.mtimeMs > res.newest) res.newest = st.mtimeMs;
       if (st.mtimeMs < cutoff) {
         if (isProtectedPath(full)) {
           res.oldHasProtected = true;
         } else {
           res.oldFiles.push(full);
-          res.oldBytes += st.size;
+          res.oldBytes += bytes;
         }
       }
     }
@@ -278,27 +330,31 @@ function matchTemp(name, patterns) {
  * 把一个 entry 展开成「可清理单元」列表。
  * 返回 { units: [{path, files, bytes, kind:'file'|'dir'}], scan: {files, bytes, dirs}, skipped }
  */
-function planEntry(entry, cutoff, rules) {
+function planEntry(entry, cutoff, rules, keepKeys) {
   const root = expand(entry.path);
   const mode = entry.mode || 'files';
-  const scan = { files: 0, bytes: 0, dirs: 0 };
+  const scan = { files: 0, bytes: 0, dirs: 0, truncated: false };
   const units = [];
   const st = statSafe(root);
-  if (!st || !st.isDirectory()) return { units, scan, missing: true };
+  if (!st || !st.isDirectory()) return { units, scan, missing: true, localKeep: null };
+  // 同上：keep 只保护旁支，条目自己点名在被保留目录里的照样执行
+  const localKeep = isKept(root, keepKeys) ? null : keepKeys;
+  const done = (missing) => ({ units, scan, missing, localKeep });
 
   // logs-scan：根目录下面套了几层（每个版本一个 hash、每个产品一个目录），
   // 真正的日志在更深的 logs/ 里。先按名字找到所有 logs 目录，再对它们的子项逐个按 mtime 判定。
   if (mode === 'logs-scan') {
     const found = scanCacheDirs(root, LOG_DIR_NAMES, entry.depth || 3, entry.skip || []);
     for (const dir of found) {
-      const sub = planEntry({ ...entry, mode: 'entries', path: dir }, cutoff, rules);
+      const sub = planEntry({ ...entry, mode: 'entries', path: dir }, cutoff, rules, keepKeys);
       if (sub.missing) continue;
       units.push(...sub.units);
       scan.files += sub.scan.files;
       scan.bytes += sub.scan.bytes;
       scan.dirs += sub.scan.dirs;
+      if (sub.scan.truncated) scan.truncated = true;
     }
-    return { units, scan, missing: false };
+    return done(false);
   }
 
   if (mode === 'entries' || mode === 'temp') {
@@ -306,29 +362,42 @@ function planEntry(entry, cutoff, rules) {
     try {
       children = fs.readdirSync(lp(root), { withFileTypes: true });
     } catch {
-      return { units, scan, missing: false };
+      return done(false);
     }
     for (const e of children) {
       if (e.isSymbolicLink()) continue;
       if (mode === 'temp' && !matchTemp(e.name, entry.patterns && entry.patterns !== 'inherit' ? entry.patterns : rules.tempPatterns)) continue;
       const full = path.join(root, e.name);
+      if (isKept(full, localKeep)) continue;
       const w = e.isDirectory()
-        ? walk(full, cutoff, undefined)
+        ? walk(full, cutoff, undefined, localKeep)
         : (() => {
             const s = statSafe(full);
             if (!s) return null;
-            return { files: 1, bytes: s.size, newest: s.mtimeMs, oldFiles: [], oldBytes: 0, hasProtected: false, oldHasProtected: false };
+            return {
+              files: 1,
+              bytes: sizeOf(s),
+              newest: s.mtimeMs,
+              oldFiles: [],
+              oldBytes: 0,
+              hasProtected: false,
+              oldHasProtected: false,
+              hasKept: false,
+              truncated: false,
+            };
           })();
       if (!w) continue;
       scan.files += w.files;
       scan.bytes += w.bytes;
+      if (w.truncated) scan.truncated = true;
       if (e.isDirectory()) scan.dirs++;
       // 只要有任一文件在窗口内，整项跳过（不切碎跨天的会话）
       if (w.newest >= cutoff) continue;
       if (w.hasProtected) continue; // 目录里有状态库：整体不删，留给 files 模式兜
+      if (w.hasKept) continue; // 目录里压着 keep 项（状态库/记忆目录）：整项不动
       units.push({ path: full, files: w.files, bytes: w.bytes, kind: e.isDirectory() ? 'dir' : 'file' });
     }
-    return { units, scan, missing: false };
+    return done(false);
   }
 
   // updater-scan：安装包缓存。electron-updater 的 *-updater 目录、Squirrel 的 .ShipIt，
@@ -339,23 +408,25 @@ function planEntry(entry, cutoff, rules) {
     try {
       children = fs.readdirSync(lp(root), { withFileTypes: true });
     } catch {
-      return { units, scan, missing: false };
+      return done(false);
     }
     for (const e of children) {
       if (!e.isDirectory() || e.isSymbolicLink()) continue;
       const full = path.join(root, e.name);
+      if (isKept(full, localKeep)) continue;
       if (!looksLikeUpdater(full, e.name)) continue;
-      const w = walk(full, cutoff, undefined);
+      const w = walk(full, cutoff, undefined, localKeep);
       scan.files += w.files;
       scan.bytes += w.bytes;
       scan.dirs += 1;
+      if (w.truncated) scan.truncated = true;
       if (!w.files) continue;
       // 最近还在下载的更新包不碰：可能是一次进行中的升级
       if (w.newest >= cutoff) continue;
-      if (w.hasProtected) continue;
+      if (w.hasProtected || w.hasKept) continue;
       units.push({ path: full, files: w.files, bytes: w.bytes, kind: 'dir' });
     }
-    return { units, scan, missing: false };
+    return done(false);
   }
 
   if (mode === 'cache' || mode === 'files' || mode === 'cache-scan') {
@@ -364,24 +435,30 @@ function planEntry(entry, cutoff, rules) {
         ? scanCacheDirs(root, new Set(rules.cacheDirNames.map((n) => n.toLowerCase())), entry.depth || 1, entry.skip || [])
         : [root];
     for (const target of targets) {
+      if (isKept(target, localKeep)) continue;
       // cache-scan 找到的就是缓存目录本身，里面再深也要全算；depth 只管「找目录」的深度
-      const w = walk(target, cutoff, mode === 'cache-scan' ? undefined : entry.depth);
+      const w = walk(target, cutoff, mode === 'cache-scan' ? undefined : entry.depth, localKeep);
       scan.files += w.files;
       scan.bytes += w.bytes;
-      for (const f of w.oldFiles) units.push({ path: f, files: 1, bytes: statSafe(f)?.size || 0, kind: 'file' });
+      if (w.truncated) scan.truncated = true;
+      for (const f of w.oldFiles) units.push({ path: f, files: 1, bytes: sizeOf(statSafe(f)), kind: 'file' });
     }
-    return { units, scan, missing: false };
+    return done(false);
   }
 
-  return { units, scan, missing: true };
+  return done(true);
 }
 
 // ── 扫描 / 清理 ─────────────────────────────────────────────────────────────
-function applyUnits(units, apply) {
+function applyUnits(units, apply, keepKeys) {
   let removed = 0;
   let reclaim = 0;
   const failed = [];
   for (const u of units) {
+    if (isKept(u.path, keepKeys)) {
+      failed.push({ path: display(u.path), error: '保留项，已跳过' });
+      continue;
+    }
     if (!isDeletableRoot(u.path) || isProtectedPath(u.path)) {
       failed.push({ path: display(u.path), error: '受保护路径，已跳过' });
       continue;
@@ -412,6 +489,7 @@ function run(opts) {
 
   const items = [];
   const totals = { bytes: 0, files: 0, dirs: 0, reclaim: 0, removed: 0 };
+  let truncated = false;
   const allFailed = [];
   const logLines = [];
 
@@ -422,9 +500,13 @@ function run(opts) {
     const probes = (h.probes || []).map((p) => ({ path: display(expand(p)), exists: !!statSafe(expand(p)) }));
     const installed = probes.some((p) => p.exists);
     const groups = [];
-    const keepList = (h.keep || []).map((k) => {
-      const s = statSafe(expand(k.path));
-      return { path: display(expand(k.path)), bytes: s && s.isFile() ? s.size : 0, why: k.why || '保留' };
+    const keepExpanded = (h.keep || []).map((k) => ({ abs: expand(k.path), why: k.why || '保留' }));
+    const keepKeys = new Set(keepExpanded.map((k) => normKey(k.abs)));
+    const keepList = keepExpanded.map((k) => {
+      const st = statSafe(k.abs);
+      // 目录也算真实占用：以前目录一律显示 0 B，看起来像没生效
+      const bytes = !st ? 0 : st.isDirectory() ? walk(k.abs, 0, undefined, null).bytes : sizeOf(st);
+      return { path: display(k.abs), bytes, why: k.why };
     });
 
     let harnessReclaim = 0;
@@ -436,7 +518,7 @@ function run(opts) {
       if (Array.isArray(entry.os) && !entry.os.includes(PLATFORM)) continue;
       const kind = entry.kind || 'log';
       const risk = entry.risk || 'safe';
-      const { units, scan, missing } = planEntry(entry, cutoffMs, rules);
+      const { units, scan, missing, localKeep } = planEntry(entry, cutoffMs, rules, keepKeys);
       const allBytes = units.reduce((a, u) => a + u.bytes, 0);
       const allFiles = units.reduce((a, u) => a + u.files, 0);
       const dirs = units.filter((u) => u.kind === 'dir').length;
@@ -450,7 +532,8 @@ function run(opts) {
       const bytes = skipped ? 0 : allBytes;
       const files = skipped ? 0 : allFiles;
 
-      const res = applyUnits(effective, apply);
+      if (scan.truncated) truncated = true;
+      const res = applyUnits(effective, apply, localKeep);
       if (apply) {
         for (const f of res.failed) allFailed.push(f);
         for (const u of effective) {
@@ -490,6 +573,7 @@ function run(opts) {
         units: units.length,
         scanBytes: scan.bytes,
         scanFiles: scan.files,
+        truncated: !!scan.truncated,
         note: entry.note || '',
         samples: units.length > 1 ? samples : [],
       });
@@ -522,14 +606,14 @@ function run(opts) {
     keepDays,
     cutoff: new Date(cutoffMs).toISOString(),
     scannedAt: new Date().toISOString(),
-    totals: {
-      reclaim: totals.reclaim,
-      files: totals.files,
-      dirs: totals.dirs,
-      bytes: totals.bytes,
-    },
     includeConfirm: opts.includeConfirm,
-    totals: { ...totals, confirm: items.reduce((a, i) => a + (i.confirmBytes || 0), 0) },
+    // 以前这里写了两遍 totals，后一个把前一个整个盖掉（少报 truncated 之类）。
+    totals: {
+      ...totals,
+      confirm: items.reduce((a, i) => a + (i.confirmBytes || 0), 0),
+      // true = 有目录文件数超过 40 万被截断，统计偏小
+      truncated,
+    },
     items,
     failed: allFailed,
     logPath: null,
