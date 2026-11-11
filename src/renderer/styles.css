@@ -121,6 +121,31 @@ textarea {
   font-weight: 700;
   letter-spacing: 0.22em;
 }
+
+/* 抬头里的模块切换：服务 / 清理 / 设置 */
+.mast .modes {
+  display: flex;
+  gap: 1px;
+  margin-left: 6px;
+}
+.mast .modes button {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--mut);
+  cursor: pointer;
+}
+.mast .modes button:hover {
+  color: var(--ink);
+}
+.mast .modes button.on {
+  background: var(--sel);
+  border-color: var(--sel);
+  color: var(--paper);
+}
 .mast .x {
   margin-left: 10px;
   width: 22px;
@@ -742,6 +767,25 @@ textarea {
   display: flex;
   gap: 4px;
   flex: none;
+}
+
+/* 设置里的二级 tab：贴着顶边，滚内容时不动 */
+.stabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0 8px;
+  margin: -4px -16px 0;
+  padding-left: 16px;
+  padding-right: 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--hair);
+}
+
+.settings .opt .val {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--mut);
 }
 .seg-b {
   height: 26px;

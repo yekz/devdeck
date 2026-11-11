@@ -200,6 +200,7 @@ export interface DevdeckApi {
   hide(): void;
   quit(): void;
   panelResize(wide: boolean): void;
+  cleanupSize(on: boolean): void;
 }
 
 export type DeepPartial<T> = {

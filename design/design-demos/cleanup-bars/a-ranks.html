@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>方向 A · 条形排行</title>
+<style>
+  :root{
+    --paper:#ffffff;--ink:#111110;--hair:#d6d5d0;--mut:#6e6e68;--red:#c4211a;
+    --sel:#111110;--hot:#f5f5f2;--sidetitle:#f3f3f0;
+    --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono:"JetBrains Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{width:1180px;height:780px;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:13px;overflow:hidden;display:flex;flex-direction:column}
+  .mast{display:flex;align-items:center;gap:14px;height:38px;padding:0 14px;border-bottom:2px solid var(--ink);flex:none}
+  .mast .mk{width:14px;height:14px;background:var(--red)}
+  .mast b{font-family:var(--mono);font-size:13px;letter-spacing:.18em}
+  .mast .modes{display:flex;gap:1px;margin-left:8px}
+  .mast .modes span{font-family:var(--mono);font-size:10px;letter-spacing:.16em;padding:3px 8px;color:var(--mut)}
+  .mast .modes span.on{background:var(--sel);color:var(--paper)}
+  .mast .tm{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--mut);letter-spacing:.12em}
+  .facts{display:flex;align-items:baseline;gap:18px;height:52px;padding:0 14px;border-bottom:1px solid var(--hair);flex:none}
+  .big{font-family:var(--mono);font-size:30px;line-height:1;letter-spacing:-.02em;color:var(--red)}
+  .big u{font-size:12px;text-decoration:none;margin-left:3px;color:var(--red)}
+  .lbl{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--mut)}
+  .facts .sep{width:1px;height:22px;background:var(--hair)}
+  .bar-tool{display:flex;align-items:center;gap:12px;height:36px;padding:0 14px;border-bottom:1px solid var(--hair);font-family:var(--mono);font-size:10px;letter-spacing:.12em;color:var(--mut)}
+  .seg{display:flex;border:1px solid var(--hair)}
+  .seg span{padding:3px 9px;border-right:1px solid var(--hair);color:var(--mut)}
+  .seg span:last-child{border-right:0}
+  .seg span.on{background:var(--sel);color:var(--paper)}
+  .bar-tool .btn{margin-left:auto;border:1px solid var(--ink);padding:4px 10px;color:var(--ink);letter-spacing:.14em}
+  .bar-tool .btn.red{border-color:var(--red);color:var(--red)}
+  .head{display:grid;grid-template-columns:190px 1fr 88px 74px;gap:10px;padding:7px 14px;border-bottom:1px solid var(--ink);font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--mut)}
+  .rows{padding:0 14px;flex:1;min-height:0;overflow:auto}
+  .r{display:grid;grid-template-columns:190px 1fr 88px 74px;gap:10px;align-items:center;height:32px;border-bottom:1px solid var(--hair);flex:none}
+  .r:hover{background:var(--hot)}
+  .nm{display:flex;align-items:center;gap:7px;font-size:13px}
+  .nm i{width:6px;height:6px;background:var(--ink);flex:none}
+  .nm em{font-family:var(--mono);font-size:10px;font-style:normal;color:var(--mut);margin-left:2px}
+  .track{position:relative;height:14px;background:var(--hot);border:1px solid var(--hair)}
+  .fill{position:absolute;left:0;top:0;bottom:0;background:var(--ink)}
+  .fill.red{background:var(--red)}
+  .track .cap{position:absolute;right:6px;top:1px;line-height:11px;font-family:var(--mono);font-size:10px;color:var(--paper);letter-spacing:.06em}
+  .mb{font-family:var(--mono);font-size:12px;text-align:right;font-variant-numeric:tabular-nums}
+  .fl{font-family:var(--mono);font-size:11px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums}
+  .r.miss .nm,.r.miss .mb,.r.miss .fl{color:var(--mut)}
+  .axis{display:grid;grid-template-columns:190px 1fr 88px 74px;gap:10px;padding:4px 14px 6px;border-bottom:1px solid var(--hair);font-family:var(--mono);font-size:9.5px;color:var(--mut);flex:none}
+  .axis .ticks{display:flex;justify-content:space-between}
+  .foot{display:flex;align-items:center;gap:14px;height:28px;padding:0 14px;border-top:2px solid var(--ink);font-family:var(--mono);font-size:10px;color:var(--mut);letter-spacing:.1em;flex:none;background:var(--paper)}
+</style>
+</head>
+<body>
+ <div class="mast">
+   <span class="mk"></span><b>DEV DECK</b>
+   <span class="modes"><span>服务</span><span class="on">清理</span><span>设置</span></span>
+   <span class="tm">19:41 · 保留 3 天</span>
+ </div>
+ <div class="facts">
+   <span class="big">2.92<u>GB</u></span><span class="lbl">可释放</span>
+   <span class="sep"></span>
+   <span class="lbl">范围</span><span style="font-size:12px">6,106 文件 / 1,087 目录</span>
+   <span class="sep"></span>
+   <span class="lbl">最大单项</span><span style="font-size:12px">系统临时 1.62 GB</span>
+   <span style="margin-left:auto" class="lbl">条长按 0 → 1.66 GB 线性映射</span>
+ </div>
+ <div class="bar-tool">
+   <span>保留</span>
+   <span class="seg"><span>1</span><span>2</span><span class="on">3</span><span>4</span><span>5</span><span>7</span><span>15</span><span>30</span></span>
+   <span>天</span>
+   <span style="margin-left:14px">自动 03:00</span>
+   <span class="btn">重新扫描</span><span class="btn red">全部清理</span>
+ </div>
+ <div class="axis"><span></span><span class="ticks"><span>0</span><span>400 MB</span><span>800 MB</span><span>1.2 GB</span><span>1.66 GB</span></span><span></span><span></span></div>
+ <div class="head"><span>HARNESS</span><span>可释放分布</span><span style="text-align:right">体积</span><span style="text-align:right">文件</span></div>
+ <div class="rows" id="rows"></div>
+ <div class="foot"><span>22 个 harness · 11 个有可清理项</span><span style="margin-left:auto">方向 A · 条形排行</span></div>
+<script>
+ const MAX = 1697; // MB
+ const data = [
+   ["系统临时",1655.5,312],["QoderCN",653.4,2923],["Qoder",142.9,745],["WorkBuddy 扩展",137.4,35],
+   ["QoderWake",91.6,264],["ZCode",89.1,982],["WorkBuddy",73.3,4],["ima.copilot",60.7,59],
+   ["CodeBuddy",38.5,4],["OpenCode",24.2,552],["dsh",21.2,146],["Trae CN",5.2,11],
+   ["Coze",1.0,1],["WorkBuddy AI",0.8,59],["千问",0.0,7],["Doubao",0.0,2],
+   ["Trae",0,0],["Codex",0,0],["Claude",0,0],["PI",0,0],["DSH Desktop",0,0],["百度搭子",0,0,"miss"]
+ ];
+ const fmt = (v)=> v>=1024 ? (v/1024).toFixed(2)+" GB" : v.toFixed(1)+" MB";
+ document.getElementById('rows').innerHTML = data.map(([n,v,f,miss])=>{
+   const pct = Math.max(v>0?0.6:0, v/MAX*100);
+   const red = v > 500;
+   return `<div class="r${miss?' miss':''}">
+     <span class="nm"><i style="${miss?'background:#c9c9c2':''}"></i>${n}${miss?'<em>未安装</em>':''}</span>
+     <span class="track"><span class="fill${red?' red':''}" style="width:${pct}%"></span>${v>200?'<span class="cap">'+fmt(v)+'</span>':''}</span>
+     <span class="mb" style="${red?'color:var(--red)':''}">${fmt(v)}</span>
+     <span class="fl">${f||'—'}</span>
+   </div>`;
+ }).join('');
+</script>
+</body>
+</html>

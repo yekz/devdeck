@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>方向 B · 面积矩阵</title>
+<style>
+  :root{
+    --paper:#ffffff;--ink:#111110;--hair:#d6d5d0;--mut:#6e6e68;--red:#c4211a;
+    --sel:#111110;--hot:#f5f5f2;--sidetitle:#f3f3f0;
+    --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono:"JetBrains Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{width:1180px;height:780px;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:13px;overflow:hidden;display:flex;flex-direction:column}
+  .mast{display:flex;align-items:center;gap:14px;height:38px;padding:0 14px;border-bottom:2px solid var(--ink);flex:none}
+  .mast .mk{width:14px;height:14px;background:var(--red)}
+  .mast b{font-family:var(--mono);font-size:13px;letter-spacing:.18em}
+  .mast .modes{display:flex;gap:1px;margin-left:8px}
+  .mast .modes span{font-family:var(--mono);font-size:10px;letter-spacing:.16em;padding:3px 8px;color:var(--mut)}
+  .mast .modes span.on{background:var(--sel);color:var(--paper)}
+  .mast .tm{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--mut);letter-spacing:.12em}
+  .facts{display:flex;align-items:baseline;gap:18px;height:52px;padding:0 14px;border-bottom:1px solid var(--hair);flex:none}
+  .big{font-family:var(--mono);font-size:30px;line-height:1;letter-spacing:-.02em;color:var(--red)}
+  .big u{font-size:12px;text-decoration:none;margin-left:3px}
+  .lbl{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--mut)}
+  .facts .sep{width:1px;height:22px;background:var(--hair)}
+
+  .stage{flex:1;display:grid;grid-template-columns:1fr 320px;min-height:0;overflow:hidden}
+  .left{display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--ink)}
+  .sec{display:flex;align-items:center;gap:10px;padding:8px 14px 6px;font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--mut)}
+  .sec b{color:var(--ink);letter-spacing:.1em;font-weight:400}
+  .map{display:flex;gap:3px;padding:0 14px;height:176px;flex:none;overflow:hidden}
+  .cell{border:1px solid var(--ink);padding:6px 7px;display:flex;flex-direction:column;justify-content:space-between;cursor:default;overflow:hidden;min-width:0}
+  .cell .n{font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cell .v{font-family:var(--mono);font-size:10.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .cell.solid{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .cell.hot{background:var(--red);color:#fff;border-color:var(--red)}
+  .cell.dim{background:var(--hot);color:var(--mut);border-color:var(--hair)}
+  .cell.dim .v{color:var(--mut)}
+  .cell.miss{background:repeating-linear-gradient(45deg,var(--paper),var(--paper) 5px,var(--hot) 5px,var(--hot) 10px);color:var(--mut);border-color:var(--hair)}
+
+  .grid{flex:1;min-height:0;overflow:auto;padding:2px 14px 8px}
+  .gh,.gr{display:grid;grid-template-columns:150px 62px 62px 62px 78px 62px;gap:6px;align-items:center}
+  .gh{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;color:var(--mut);padding:5px 0;border-bottom:1px solid var(--ink);position:sticky;top:0;background:var(--paper)}
+  .gr{height:26px;border-bottom:1px solid var(--hair);font-size:12px}
+  .gr:hover{background:var(--hot)}
+  .gr .num{font-family:var(--mono);font-size:11px;text-align:right;font-variant-numeric:tabular-nums}
+  .gr .bar{height:8px;background:var(--hot);border:1px solid var(--hair);position:relative}
+  .gr .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--ink)}
+  .gr .bar i.r{background:var(--red)}
+  .gr.miss td,.gr.miss span{color:var(--mut)}
+
+  .side{border-left:0;display:flex;flex-direction:column;min-width:0;overflow:hidden}
+  .st{height:26px;display:flex;align-items:center;padding:0 12px;background:var(--sidetitle);border-bottom:1px solid var(--hair);font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--mut)}
+  .side .body{padding:12px;display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}
+  .side h3{font-size:16px;font-weight:400}
+  .kinds{display:flex;height:26px;border:1px solid var(--ink);overflow:hidden}
+  .kinds span{display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:10px;color:var(--paper);background:var(--ink);border-right:1px solid var(--paper)}
+  .kinds span:last-child{border-right:0}
+  .legend{font-family:var(--mono);font-size:9.5px;color:var(--mut);line-height:1.9}
+  .legend i{display:inline-block;width:8px;height:8px;margin-right:5px;vertical-align:1px}
+  .paths{font-family:var(--mono);font-size:10.5px;line-height:1.9;color:var(--ink);word-break:break-all}
+  .paths div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dotted var(--hair);padding:2px 0}
+  .paths em{font-style:normal;color:var(--mut);white-space:nowrap}
+  .foot{height:28px;display:flex;align-items:center;gap:12px;padding:0 14px;border-top:2px solid var(--ink);font-family:var(--mono);font-size:10px;color:var(--mut);letter-spacing:.1em;flex:none}
+</style>
+</head>
+<body>
+  <div class="mast">
+    <span class="mk"></span><b>DEV DECK</b>
+    <span class="modes"><span>服务</span><span class="on">清理</span><span>设置</span></span>
+    <span class="tm">19:41 · 保留 3 天 · 自动 03:00</span>
+  </div>
+  <div class="facts">
+    <span class="big">2.92<u class="lbl" style="font-size:12px">GB 可释放</u></span>
+    <span class="sep"></span>
+    <span class="lbl">范围</span><span style="font-size:12px">6,106 文件 / 1,087 目录</span>
+    <span class="sep"></span>
+    <span class="lbl">面积 = 体积</span>
+  </div>
+
+  <div class="stage">
+    <div class="left">
+      <div class="sec"><b>体积地图</b>面积与可释放体积成正比 · 点一块看明细</div>
+      <div class="map" id="map"></div>
+      <div class="sec"><b>逐项</b>可释放 / 日志 / 缓存 / 临时</div>
+      <div class="grid" id="grid"></div>
+    </div>
+    <div class="side">
+      <div class="st">系统临时</div>
+      <div class="body">
+        <h3>系统临时</h3>
+        <div class="kinds"><span style="flex:1655">临时 1.62 GB</span></div>
+        <div class="legend">
+          <div><i style="background:var(--ink)"></i>日志 · 程序自己写的记录</div>
+          <div><i style="background:var(--red)"></i>临时 · 白名单模式命中的过期文件</div>
+        </div>
+        <div style="font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--mut)">将被清理 · 312 文件 / 34 目录</div>
+        <div class="paths">
+          <div><span>%LOCALAPPDATA%\Temp</span><em>1.62 GB</em></div>
+          <div><span>…\dsh-ops-niu-exec-*</span><em>9 项</em></div>
+          <div><span>…\pytest-of-*</span><em>14 项</em></div>
+        </div>
+        <div style="font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--mut);margin-top:4px">保留项</div>
+        <div style="font-size:12px;line-height:1.7">白名单之外的一切都不动：正在写的文件、非上述模式的目录、系统目录。</div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>22 个 harness · 11 个有可清理项</span><span>历史 2 次 · 累计释放 10.7 MB</span><span style="margin-left:auto">方向 B · 面积矩阵</span></div>
+<script>
+  const data = [
+    ["系统临时",1655.5,312,"temp"],["QoderCN",653.4,2923],["Qoder",142.9,745],["WorkBuddy 扩展",137.4,35],
+    ["QoderWake",91.6,264],["ZCode",89.1,982],["WorkBuddy",73.3,4],["ima.copilot",60.7,59],
+    ["CodeBuddy",38.5,4],["OpenCode",24.2,552],["dsh",21.2,146],["Trae CN",5.2,11],
+    ["Coze",1.0,1],["WorkBuddy AI",0.8,59],["千问",0,7],["Doubao",0,2],
+    ["Trae",0,0],["Codex",0,0],["Claude",0,0],["PI",0,0],["DSH Desktop",0,0],["百度搭子",0,0,"miss"]
+  ];
+  const SUM = 2994.8;
+  const fmt=(v)=> v>=1024?(v/1024).toFixed(2)+" GB":v.toFixed(1)+" MB";
+  document.getElementById('map').innerHTML = data.map(([n,v,f,flag])=>{
+    if(!v) return '';
+    const grow = Math.max(1, v/SUM*1000);
+    const cls = flag==='temp' ? 'hot' : (v>100 ? 'solid' : (v>20 ? '' : 'dim'));
+    const showN = v > 300, showV = v > 300;
+    return `<div class="cell ${cls}" style="flex:${grow.toFixed(2)} 1 0">
+      ${showN?`<span class="n">${n}</span>`:'<span class="n"></span>'}
+      ${showV?`<span class="v">${fmt(v)}</span>`:'<span class="v"></span>'}
+    </div>`;
+  }).join('');
+  document.getElementById('grid').innerHTML =
+    '<div class="gh"><span>HARNESS</span><span style="text-align:right">可释放</span><span style="text-align:right">日志</span><span style="text-align:right">缓存</span><span>占比</span><span style="text-align:right">文件</span></div>' +
+    data.map(([n,v,f,flag])=>{
+      const pct = Math.max(v>0?0.8:0, v/1697*100);
+      const log = flag==='temp'?0:v*0.72, cache = flag==='temp'?0:v*0.28;
+      return `<div class="gr${flag==='miss'?' miss':''}">
+        <span>${n}</span>
+        <span class="num" style="${v>500?'color:var(--red)':''}">${v?fmt(v):'—'}</span>
+        <span class="num">${log?fmt(log):'—'}</span>
+        <span class="num">${cache?fmt(cache):'—'}</span>
+        <span class="bar"><i class="${v>500?'r':''}" style="width:${pct}%"></i></span>
+        <span class="num">${f||'—'}</span>
+      </div>`;
+    }).join('');
+</script>
+</body>
+</html>

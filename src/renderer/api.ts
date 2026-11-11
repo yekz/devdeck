@@ -85,6 +85,7 @@ export const api: DevdeckApi = {
   quit: () => invoke<void>('quit_app'),
   hide: () => invoke<void>('hide_panel'),
   panelResize: (wide: boolean) => invoke<void>('set_wide', { wide }),
+  cleanupSize: (on: boolean) => invoke<void>('set_cleanup_size', { on }),
   onSnapshot: (cb: (snapshot: Snapshot) => void) => {
     const un = listen<Snapshot>('devdeck:snapshot', (event) => cb(event.payload));
     return () => {

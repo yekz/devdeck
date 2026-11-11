@@ -44,7 +44,8 @@
       "icons/128x128.png"
     ],
     "resources": [
-      "resources/mcp/*"
+      "resources/mcp/*",
+      "resources/harness-cleanup/*"
     ],
     "windows": {
       "nsis": {

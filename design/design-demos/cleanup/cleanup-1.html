@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Harness 清理 · 方向 A · 台账</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{--sans:"Inter","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+        --mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace}
+  body{background:#EFEFEC;font-family:var(--sans);color:#111110;padding:26px 0 34px;display:flex;flex-direction:column;align-items:center}
+  .cap{width:1360px;padding:0 2px 14px;display:flex;align-items:baseline;gap:14px}
+  .cap .n{font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:#5A5A55}
+  .cap h1{font-size:16px;font-weight:600;letter-spacing:-.01em}
+  .cap p{font-size:12px;color:#5A5A55;margin-left:auto}
+
+  .win{--paper:#121210;--ink:#EFEEE8;--hair:#2E2E28;--mut:#9D9D94;--red:#E8402F;--hot:#1C1C18;--sidetitle:#0B0B09;--sidelog:#0E0E0C;
+    width:1360px;height:880px;background:var(--paper);color:var(--ink);border:1px solid var(--hair);
+    display:flex;flex-direction:column;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+
+  /* ---------- 抬头 ---------- */
+  .mast{display:flex;align-items:center;gap:10px;padding:12px 16px 10px}
+  .mast .mk{width:9px;height:9px;background:var(--red);flex:none}
+  .mast .wm{font-size:12px;font-weight:700;letter-spacing:.22em}
+  .mods{display:flex;margin-left:26px}
+  .mod{font-size:11px;font-weight:700;letter-spacing:.16em;padding:4px 13px;border:1px solid var(--hair);color:var(--mut);}
+  .mod+.mod{border-left:none}
+  .mod.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .clk{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--mut);letter-spacing:.06em}
+  .esc{border:1px solid var(--hair);padding:3px 8px;font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+
+  /* ---------- 事实条 ---------- */
+  .facts{display:flex;align-items:flex-end;gap:34px;padding:2px 16px 12px}
+  .facts .big b{font-size:54px;line-height:.86;font-weight:700;letter-spacing:-.05em;color:var(--red)}
+  .facts .big u{text-decoration:none;font-family:var(--mono);font-size:13px;color:var(--mut);margin-left:7px;letter-spacing:.02em}
+  .facts .k{display:flex;flex-direction:column;gap:4px;padding-bottom:5px}
+  .facts .k span{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--mut)}
+  .facts .k em{font-style:normal;font-family:var(--mono);font-size:14px;letter-spacing:.02em}
+  .scanstamp{margin-left:auto;text-align:right;padding-bottom:5px}
+  .scanstamp b{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.04em}
+  .scanstamp span{font-size:11px;color:var(--mut)}
+
+  /* ---------- 工具条 ---------- */
+  .bar{display:flex;align-items:center;gap:0;border-top:2px solid var(--ink);border-bottom:1px solid var(--hair);background:var(--sidetitle)}
+  .bar>div{display:flex;align-items:center;gap:9px;padding:9px 14px;height:44px}
+  .bar .lb{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--mut)}
+  .days{display:flex;border:1px solid var(--hair)}
+  .days b{font-family:var(--mono);font-size:12px;font-weight:400;padding:3px 9px;color:var(--mut)}
+  .days b.on{background:var(--ink);color:var(--paper);font-weight:700}
+  .num{font-family:var(--mono);font-size:13px;border:1px solid var(--hair);padding:3px 9px}
+  .sw{width:13px;height:13px;border:1px solid var(--ink);background:var(--ink);position:relative;flex:none}
+  .sw i{position:absolute;inset:3px;background:var(--paper)}
+  .btn{font-size:11.5px;font-weight:700;letter-spacing:.1em;padding:5px 13px;border:1px solid var(--hair);color:var(--ink);background:none;font-family:var(--sans)}
+  .btn.solid{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .btn.red{border-color:var(--red);color:var(--red)}
+  .bar .sp{margin-left:auto;border-left:1px solid var(--hair)}
+
+  /* ---------- 主体 ---------- */
+  .body{flex:1;display:flex;min-height:0}
+  .left{flex:1;display:flex;flex-direction:column;min-width:0}
+  .right{width:452px;flex:none;border-left:2px solid var(--ink);display:flex;flex-direction:column;min-height:0;background:var(--sidelog)}
+
+  table{width:100%;border-collapse:collapse;table-layout:fixed}
+  thead th{font-family:var(--mono);font-size:10px;font-weight:400;letter-spacing:.14em;color:var(--mut);
+    text-align:right;padding:7px 10px;border-bottom:1px solid var(--ink);white-space:nowrap}
+  thead th.l{text-align:left;padding-left:16px}
+  tbody td{padding:0 10px;height:50px;border-bottom:1px solid var(--hair);font-size:12.5px;text-align:right;font-family:var(--mono);letter-spacing:.02em}
+  tbody td.l{text-align:left;padding-left:16px;font-family:var(--sans);letter-spacing:0}
+  tbody tr.hl{background:var(--hot)}
+  tbody tr.hl td:first-child{box-shadow:inset 2px 0 0 var(--red)}
+  .nm{display:block;position:relative;padding-left:14px;font-size:13px;font-weight:600;white-space:nowrap}
+  .nm .dot{position:absolute;left:0;top:6px;width:6px;height:6px;background:#4FBF7A}
+  .nm .dot.z{background:var(--mut)}
+  .nm .dot.no{background:none;border:1px solid var(--mut)}
+  .pd{display:block;white-space:normal;font-family:var(--mono);font-size:10.5px;color:var(--mut);margin-top:3px;letter-spacing:.02em}
+  .zero{color:#55554F}
+  .tot{font-weight:700}
+  .act{display:flex;justify-content:flex-end;gap:6px}
+  .mini{font-family:var(--sans);font-size:10.5px;letter-spacing:.1em;font-weight:700;border:1px solid var(--hair);padding:3px 8px;color:var(--mut)}
+  .mini.on{border-color:var(--red);color:var(--red)}
+
+  /* ---------- 右栏 ---------- */
+  .side-h{display:flex;align-items:baseline;gap:9px;padding:8px 14px;background:var(--sidetitle);border-bottom:1px solid var(--ink)}
+  .side-h b{font-size:11px;font-weight:700;letter-spacing:.18em}
+  .side-h span{font-family:var(--mono);font-size:10.5px;color:var(--mut);letter-spacing:.04em;margin-left:auto}
+  .pane{padding:12px 14px 0}
+  .pane .pt{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--mut);margin-bottom:7px}
+  .drow{display:grid;grid-template-columns:1fr 74px 64px;gap:8px;align-items:baseline;padding:7px 0;border-bottom:1px dotted var(--hair)}
+  .drow p{font-family:var(--mono);font-size:10.5px;line-height:1.45;color:var(--ink);word-break:break-all}
+  .drow p s{text-decoration:none;color:var(--mut)}
+  .drow i{font-style:normal;font-family:var(--mono);font-size:11px;color:var(--mut);text-align:right}
+  .drow b{font-family:var(--mono);font-size:11.5px;font-weight:700;text-align:right}
+  .logbox{margin:12px 0 0;padding:11px 12px;border:1px solid var(--hair);background:#080806;font-family:var(--mono);font-size:10.5px;line-height:1.72;flex:1;overflow:hidden;min-height:0}
+  .logbox .t{color:var(--mut)}
+  .logbox .g{color:#4FBF7A}
+  .logbox .r{color:var(--red)}
+  .logbox .h{color:var(--ink);font-weight:700}
+  .foot{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--hair);font-size:11px;color:var(--mut)}
+  .foot b{font-family:var(--mono);color:var(--ink);font-weight:700}
+  .foot a{margin-left:auto;font-size:11px;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+</style></head>
+<body>
+<div class="cap"><span class="n">DIRECTION A</span><h1>清扫台账</h1><p>以 Harness 为行、以可释放量为列的账本；选中一行，右栏看它到底删哪些目录</p></div>
+
+<div class="win">
+  <div class="mast">
+    <span class="mk"></span><span class="wm">DEV DECK</span>
+    <div class="mods"><span class="mod">服务</span><span class="mod on">清理</span><span class="mod">设置</span></div>
+    <span class="clk">15:39</span><span class="esc">ESC</span>
+  </div>
+
+  <div class="facts">
+    <div class="big"><b>1.95</b><u>GB</u></div>
+    <div class="k"><span>可释放</span><em>14,912 文件 / 843 目录</em></div>
+    <div class="k"><span>保留策略</span><em>最近 3 天</em></div>
+    <div class="k"><span>下次自动</span><em>11-12 03:00</em></div>
+    <div class="scanstamp"><b>扫描于 11-11 15:39</b><span>dry-run · 未删除</span></div>
+  </div>
+
+  <div class="bar">
+    <div><span class="lb">保留</span><span class="num">3</span><span class="lb">天</span></div>
+    <div><span class="lb">每日自动</span><span class="sw"><i></i></span><span class="lb">03:00 全部清理</span></div>
+    <div class="sp"><button class="btn">重新扫描</button><button class="btn red">全部清理</button></div>
+  </div>
+
+  <div class="body">
+    <div class="left">
+      <table>
+        <colgroup><col><col style="width:98px"><col style="width:88px"><col style="width:98px"><col style="width:106px"><col style="width:94px"><col style="width:96px"></colgroup>
+        <thead><tr><th class="l">HARNESS / 目录</th><th>日志</th><th>缓存</th><th>临时</th><th>可释放</th><th>文件</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr class="hl">
+            <td class="l"><span class="nm"><i class="dot"></i>QoderCN<span class="pd">~\.qoder-cn\logs · 2 目录</span></span></td>
+            <td>667.7 MB</td><td>12.7 MB</td><td class="zero">—</td><td class="tot">680.4 MB</td><td>3,258</td>
+            <td><div class="act"><span class="mini on">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot"></i>Qoder<span class="pd">~\.qoder\logs · Cache</span></span></td>
+            <td>36.8 MB</td><td>106.0 MB</td><td class="zero">—</td><td class="tot">142.8 MB</td><td>1,204</td>
+            <td><div class="act"><span class="mini">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot"></i>Trae CN<span class="pd">%APPDATA%\Trae CN\logs · 9 缓存目录</span></span></td>
+            <td>0 B</td><td>42.8 MB</td><td class="zero">—</td><td class="tot">42.8 MB</td><td>115</td>
+            <td><div class="act"><span class="mini">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot"></i>WorkBuddyAI<span class="pd">~\.workbuddy-ai\logs</span></span></td>
+            <td>11.7 MB</td><td class="zero">—</td><td class="zero">—</td><td class="tot">11.7 MB</td><td>245</td>
+            <td><div class="act"><span class="mini">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot"></i>Doubao<span class="pd">%LOCALAPPDATA%\Doubao\…\sdk_storage\log</span></span></td>
+            <td>0.1 MB</td><td>10.1 MB</td><td class="zero">—</td><td class="tot">10.2 MB</td><td>38</td>
+            <td><div class="act"><span class="mini">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot"></i>WorkBuddy<span class="pd">~\.workbuddy\logs · CrashReport</span></span></td>
+            <td>0.4 MB</td><td class="zero">—</td><td class="zero">—</td><td class="tot">0.4 MB</td><td>120</td>
+            <td><div class="act"><span class="mini">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot z"></i>dsh<span class="pd">~\.dsh\logs</span></span></td>
+            <td class="zero">27.7 KB</td><td class="zero">—</td><td class="zero">—</td><td class="tot">27.7 KB</td><td>41</td>
+            <td><div class="act"><span class="mini">清理</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot no"></i>Trae<span class="pd">未发现安装</span></span></td>
+            <td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td>
+            <td><div class="act"><span class="mini" style="opacity:.4">—</span></div></td>
+          </tr>
+          <tr>
+            <td class="l"><span class="nm"><i class="dot"></i>系统临时<span class="pd">%LOCALAPPDATA%\Temp · 含 dsh-ops 执行残留</span></span></td>
+            <td class="zero">—</td><td class="zero">—</td><td>1006.3 MB</td><td class="tot">1006.3 MB</td><td>10,894</td>
+            <td><div class="act"><span class="mini on">清理</span></div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="right">
+      <div class="side-h"><b>QODERCN · 明细</b><span>5 项 · 680.4 MB</span></div>
+      <div class="pane">
+        <div class="pt">将被清理（修改时间早于 11-09 00:00）</div>
+        <div class="drow"><p><s>~\</s>.qoder-cn\logs\runs</p><i>987 目录</i><b>220.0 MB</b></div>
+        <div class="drow"><p><s>~\</s>.qoder-cn\logs\sessions</p><i>47 目录</i><b>263.6 MB</b></div>
+        <div class="drow"><p><s>%APPDATA%\</s>com.qodercn.app.stable\logs</p><i>324 文件</i><b>24.9 MB</b></div>
+        <div class="drow"><p><s>%APPDATA%\</s>…\Cache · Code Cache · GPUCache</p><i>9 目录</i><b>12.7 MB</b></div>
+        <div class="drow" style="border-bottom:1px solid var(--ink)"><p style="color:var(--mut)">保留：main.sqlite · remote-control · *.vscdb</p><i>4 库</i><b style="color:var(--mut)">不删</b></div>
+      </div>
+
+      <div class="pane" style="padding-bottom:0"><div class="pt">最近一次执行 · 11-10 03:00</div></div>
+      <div class="logbox" style="margin:0 14px 12px">
+        <div><span class="t">03:00:12</span> <span class="h">开始</span> 保留 3 天 · 8 个 harness</div>
+        <div><span class="t">03:00:13</span> QoderCN runs <span class="g">220.0 MB</span> / 987</div>
+        <div><span class="t">03:00:15</span> QoderCN sessions <span class="g">263.6 MB</span> / 47</div>
+        <div><span class="t">03:00:18</span> Temp dsh-ops-niu-exec <span class="g">1006.3 MB</span> / 10894</div>
+        <div><span class="t">03:00:21</span> <span class="h">完成</span> 释放 1.95 GB · 失败 <span class="r">0</span></div>
+        <div><span class="t">03:00:21</span> 日志 → cleanup-2026-11-10.log</div>
+      </div>
+      <div class="foot"><span>历史 <b>7</b> 次</span><span>累计释放 <b>12.4 GB</b></span><a>全部执行日志</a></div>
+    </div>
+  </div>
+</div>
+</body></html>

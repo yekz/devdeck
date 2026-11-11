@@ -2,8 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppLogLine, McpInfo, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
 import { api } from './api';
+import CleanupView from './cleanup/CleanupView';
+import CleanupSettingsPanel from './cleanup/CleanupSettingsPanel';
 
-type View = 'panel' | 'settings';
+type View = 'panel' | 'cleanup' | 'settings';
 
 interface Toast {
   text: string;
@@ -414,7 +416,7 @@ export function App() {
     () => (current?.batch ? (flat.filter((svc) => svc.parent === current.id) as typeof flat) : []),
     [current, flat],
   );
-  const wide = view === 'panel' && !!selected;
+  const wide = view === 'cleanup' || (view === 'panel' && !!selected);
 
   // 窗口宽度跟着日志走
   useEffect(() => {
@@ -729,6 +731,17 @@ export function App() {
       <div className="mast" data-tauri-drag-region>
         <span className={`mk ${hasError ? 'err' : ''}`} />
         <span className="wm">DEVDECK</span>
+        <span className="modes">
+          <button type="button" className={view === 'panel' ? 'on' : ''} onClick={() => setView('panel')}>
+            服务
+          </button>
+          <button type="button" className={view === 'cleanup' ? 'on' : ''} onClick={() => setView('cleanup')}>
+            清理
+          </button>
+          <button type="button" className={view === 'settings' ? 'on' : ''} onClick={() => setView('settings')}>
+            设置
+          </button>
+        </span>
         <span className="clk">{clockText(now)}</span>
         <button type="button" className="x" title="收起窗口（Esc）" onClick={() => void api.hide()}>
           ✕
@@ -1249,6 +1262,9 @@ export function App() {
             <button type="button" onClick={() => void refresh()}>
               刷新
             </button>
+            <button type="button" onClick={() => setView('cleanup')}>
+              清理
+            </button>
             <button type="button" onClick={() => setView('settings')}>
               设置
             </button>
@@ -1259,6 +1275,8 @@ export function App() {
             <span className="esc">ESC 关闭</span>
           </div>
         </>
+      ) : view === 'cleanup' ? (
+        <CleanupView />
       ) : (
         <SettingsView
           snapshot={snapshot}
@@ -1306,6 +1324,8 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
       .catch((error) => setHotkeyError(String(error)));
   };
   const [hotkeyError, setHotkeyError] = useState('');
+  // 设置按模块分三个二级 tab：服务 / 清理 / 通用
+  const [tab, setTab] = useState<'service' | 'cleanup' | 'general'>('service');
 
   useEffect(() => {
     if (snapshot) setSettings(snapshot.settings);
@@ -1341,7 +1361,31 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
   return (
     <>
       <div className="settings">
-        <h4>扫描根目录</h4>
+        <div className="stabs">
+          <div className="seg" role="group" aria-label="设置分类">
+            {(
+              [
+                ['service', '服务'],
+                ['cleanup', '清理'],
+                ['general', '通用'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={'seg-b' + (tab === value ? ' on' : '')}
+                aria-pressed={tab === value}
+                onClick={() => setTab(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {tab === 'service' ? (
+          <>
+            <h4>扫描根目录</h4>
         {settings.scanRoots.length ? (
           settings.scanRoots.map((root) => (
             <div className="pathline" key={root}>
@@ -1473,7 +1517,14 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
           />
         </label>
 
-        <h4>外观</h4>
+          </>
+        ) : null}
+
+        {tab === 'cleanup' ? <CleanupSettingsPanel /> : null}
+
+        {tab === 'general' ? (
+          <>
+            <h4>外观</h4>
         <div className="opt">
           <span className="k">
             主题
@@ -1610,6 +1661,9 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
             onChange={(event) => void patch({ ui: { ...settings.ui, errorIcon: event.target.checked } })}
           />
         </label>
+
+          </>
+        ) : null}
 
         <div className="actions">
           <button type="button" className="mini" onClick={onBack}>

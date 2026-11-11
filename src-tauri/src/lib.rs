@@ -1,6 +1,7 @@
 //! DevDeck：Windows 托盘里的开发服务面板（Tauri 2 版）。
 mod applog;
 mod cache;
+mod harness;
 mod hotkey;
 mod config;
 mod control;
@@ -333,6 +334,27 @@ fn set_wide(window: tauri::WebviewWindow, wide: bool) {
     }
     let height = size.height as f64 / scale;
     let _ = window.set_size(tauri::LogicalSize::new(860.0, height.max(560.0)));
+}
+
+/// 清理模块是个台账，880 宽摆不下「表 + 明细」；进出时把窗口放大/还原。
+/// （服务模块沿用原来的 880 面板尺寸，不动。）
+static CLEANUP_PREV: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+fn set_cleanup_size(window: tauri::WebviewWindow, on: bool) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    if on {
+        if let Ok(size) = window.outer_size() {
+            if let Ok(mut prev) = CLEANUP_PREV.lock() {
+                *prev = Some((size.width as f64 / scale, size.height as f64 / scale));
+            }
+        }
+        let _ = window.set_size(tauri::LogicalSize::new(1180.0, 780.0));
+    } else if let Ok(mut prev) = CLEANUP_PREV.lock() {
+        if let Some((w, h)) = prev.take() {
+            let _ = window.set_size(tauri::LogicalSize::new(w.max(720.0), h.max(480.0)));
+        }
+    }
 }
 
 #[tauri::command]
@@ -791,17 +813,28 @@ pub fn run() {
             open_url,
             open_log_file,
             set_wide,
+            set_cleanup_size,
             hide_panel,
             quit_app,
             get_app_log,
             clear_app_log,
-            get_mcp_info
+            get_mcp_info,
+            harness::harness_scan,
+            harness::harness_clean,
+            harness::harness_settings,
+            harness::harness_set_settings,
+            harness::harness_last_scan,
+            harness::harness_log_index,
+            harness::harness_log_read,
+            harness::harness_open_log_dir
         ])
         .setup(move |app| {
             mark("setup 进入");
             let handle = app.handle().clone();
             build_tray(&handle)?;
             mark("托盘就绪");
+            harness::start_scheduler(handle.clone());
+            mark("清理调度就绪");
             if let Some(win) = handle.get_webview_window("panel") {
                 if restore_window_state(&win) {
                     PLACED.store(true, std::sync::atomic::Ordering::Relaxed);
