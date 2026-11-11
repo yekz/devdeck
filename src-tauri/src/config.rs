@@ -190,7 +190,7 @@ mod tests {
     fn defaults_are_sane() {
         let s = Settings::default();
         assert_eq!(s.scan_depth, 2);
-        assert!(s.podman.enabled);
+        assert_eq!(s.podman.enabled, !cfg!(target_os = "macos"), "macOS 默认不启用 Podman");
         #[cfg(windows)]
         assert!(s.podman.rootful);
         assert!(s.ui.auto_start_on_launch);

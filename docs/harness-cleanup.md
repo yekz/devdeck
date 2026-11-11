@@ -205,7 +205,7 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 ## 14. 加新 harness 的步骤
 
 1. 在 `scripts/harness-cleanup/harness-rules.json` 的 `harnesses` 里加一条：`{id, name, probes[], entries[], keep[]}`。
-2. `probes` 写 1-3 个能证明「装了没有」的路径（用令牌）；`entries` 写日志/缓存目录，选 `mode`：`entries`（按子项 mtime 整项删）、`files`（删目录里的旧文件）、`cache`（清空内容留目录）、`cache-scan`（按 `cacheDirNames` 找缓存目录，`depth` 控制层数）、`logs-scan`（先找 `logs` 目录再按子项判定）、`temp`（按 `tempPatterns` 白名单）。
+2. `probes` 写 1-3 个能证明「装了没有」的路径（用令牌）；`entries` 写日志/缓存目录，选 `mode`：`entries`（按子项 mtime 整项删）、`files`（删目录里的旧文件）、`cache`（清空内容留目录）、`cache-scan`（按 `cacheDirNames` 找缓存目录，`depth` 控制层数）、`logs-scan`（先找 `logs` 目录再按子项判定）、`updater-scan`（只挑更新包缓存子目录，见 §17）、`temp`（按 `tempPatterns` 白名单）。
 3. 拿不准就先跑 `node scripts/harness-cleanup/cleanup.mjs --scan --keep-days 3 --only <id>`，看它统计出来的路径和体积对不对，再决定要不要删。
 4. `keep` 里写清哪些是状态库（`.sqlite` / `.vscdb` / LevelDB 目录），界面上会显示「保留项与理由」。
 
@@ -216,7 +216,44 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 - Windows：`%APPDATA%\DevDeck\harness-cleanup\`
 - macOS：`~/Library/Application Support/DevDeck/harness-cleanup/`
 
-所以改规则、改脚本不用重新打包安装：改完下一次扫描/清理就生效。安装目录那份保持只读，升级安装时会被覆盖，用户目录那份不会被覆盖（只在文件缺失时才复制）。
+所以改规则、改脚本不用重新打包安装：改完下一次扫描/清理就生效。安装目录那份保持只读，升级安装时会被覆盖。
+
+**v3 起用户目录那份也会随版本更新**：以前是「文件存在就整个跳过」，结果发版新增的规则永远到不了老用户（用户目录那份在 `script_candidates()` 里排第一，会把打包的新版挡住）。现在分两种：
+
+- `cleanup.mjs`（引擎）每次启动都以打包版本为准覆盖 —— 引擎必须和规则配套，否则新规则可能落到不认识的 `mode` 上；
+- `harness-rules.json` 只在打包版本的 `version` 更大时覆盖（`copy_if_changed` 先比内容，一样就不写盘）。用户手改过规则的，把 `version` 往上加就不会被覆盖。
+
+## 17. 规则 v3：安装包与旧版本（2026-11-12）
+
+深度调查（见 §18）发现两件事：**`{caches}` 一个 entry 都没用上**（`~/Library/Caches` 在这台机器 7.7 GB，100 % 漏扫），以及**下载完的更新安装包从来没被清过**（18 个 `.dmg`/`.pkg`/`.zip` 合计 4.74 GiB）。
+
+据此加了一个 harness `installers`（「安装包与旧版本」）和一个新判定模式：
+
+- **`updater-scan`**：扫根目录的子目录，只把「明显是更新缓存」的挑出来整项当单元 —— 名字以 `-updater` / `.ShipIt` 结尾，或根下躺着 `update.zip` / `update-info.json` / `current.blockmap` 的（Trae CN 就是这种，名字没规律）。整项如果最近还有文件在保留窗口内就**不碰**，避免删掉正在下载/正在装的升级。
+- 登记了三条：`{caches}`（mac）、`{appdata}/Caches`（mac）、`{localappdata}`（win）；外加 Qoder 两个 `updates/vN` 目录（`entries` 模式）。
+- 实测这台机器上立即可清 **1.21 GiB**（qoder-cn-updater 657 MB、tradingview 210 MB、tongyi 187 MB、cron-web 126 MB、notion 100 MB、canva 12 MB），`@deepseek-aidsh-desktop-updater` 692 MB 和 `Trae CN` 1.2 GB 因为当天刚下过被保留窗口挡住 —— 这是预期行为，过几天就进可清列表。
+
+刻意**没有**加进去的（属 §18 的 RISKY 档）：`~/Downloads` 里的安装包、`~/Library/Caches` 整体、`~/Library/Logs` 整体、`~/Library/Containers`、CrashReporter、Chrome/Safari 缓存。它们不是某个 app 的可再生缓存，清错了没法凭规则恢复。
+
+## 18. 深度调查结论（2026-11-12，macOS 27.3 arm64 实测）
+
+覆盖缺口（每条都 100 % 未扫）：
+
+| 位置 | 实测体积 | 说明 |
+| --- | --- | --- |
+| `~/Library/Caches` | 7.7 GiB | `{caches}` 令牌定义了但零 entry 使用 → v3 已接 |
+| electron-updater `*-updater` / `*/Caches/*-updater` | ~2.4 GiB | 下载完的更新包 → v3 已接 |
+| Squirrel `*.ShipIt` | 6.7 MB～1.5 GB | 解包出来的新 .app → v3 已接 |
+| `~/Downloads` 的 .dmg/.pkg/.zip | 1.1 GiB | RISKY，不做自动清理 |
+| `~/.npm`、`~/Library/Caches/Cypress`、`pnpm`、`node-gyp` | ~1.8 GiB | 共享开发缓存，删了要重下，不做 |
+
+引擎已知缺陷（读码确认，未在运行时验证 `--clean` 行为）：
+
+- `keep` 只填进 JSON、不参与 `applyUnits`，实际不生效；`probes` 只驱动 status、不过滤清理。
+- `entries` 模式「最新文件在窗口内就整项跳过」（newest-masking），会让一个刚写过的日志目录整个免疫。
+- 体积用 `lstat.size` 而非 `st_blocks * 512`，对稀疏文件略偏小。
+- `risk: 'confirm'` 机制在（`--include-confirm` + 界面「包含需确认项」），但 v2 起没有任何规则用它。
+- 单次遍历 guard 40 万文件，超了静默截断。
 
 ## 16. 界面第二批（同一天）
 

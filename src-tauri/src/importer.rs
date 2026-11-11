@@ -151,9 +151,32 @@ pub fn build_devdeck_file(dir: &Path) -> Result<DevdeckFile, String> {
     Ok(DevdeckFile { version: Some(1), project: Some(project), services })
 }
 
-pub fn import_project(dir: &Path) -> crate::model::ImportResult {
+/// 只扫描、不写盘：「新增项目」先让用户看清单、勾选要注册的服务。
+pub fn preview_project(dir: &Path) -> Result<crate::model::ImportPreview, String> {
+    let file = build_devdeck_file(dir)?;
+    let project = file.project.unwrap_or_else(|| {
+        dir.file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "项目".into())
+    });
+    Ok(crate::model::ImportPreview { project, services: file.services })
+}
+
+/// 写 devdeck.json；`ids` 为空表示全收（老行为），否则只收勾选的服务。
+pub fn import_project_with(dir: &Path, ids: &[String]) -> crate::model::ImportResult {
     match build_devdeck_file(dir) {
-        Ok(file) => {
+        Ok(mut file) => {
+            if !ids.is_empty() {
+                file.services.retain(|svc| ids.iter().any(|id| id == &svc.id));
+            }
+            if file.services.is_empty() {
+                return crate::model::ImportResult {
+                    ok: false,
+                    written: None,
+                    services: None,
+                    error: Some("至少要选一个服务".into()),
+                };
+            }
             let target = dir.join("devdeck.json");
             match crate::config::write_json(&target, &file) {
                 Ok(()) => crate::model::ImportResult {
@@ -167,6 +190,10 @@ pub fn import_project(dir: &Path) -> crate::model::ImportResult {
         }
         Err(error) => crate::model::ImportResult { ok: false, written: None, services: None, error: Some(error) },
     }
+}
+
+pub fn import_project(dir: &Path) -> crate::model::ImportResult {
+    import_project_with(dir, &[])
 }
 
 #[cfg(test)]
@@ -219,6 +246,34 @@ mod tests {
         let py_svc = file.services.iter().find(|s| s.id == "py-serve_docs").expect("py service");
         assert_eq!(py_svc.port, Some(8766));
         assert_eq!(py_svc.shell.as_deref(), Some("cmd"));
+    }
+
+    #[test]
+    fn previews_without_writing() {
+        let dir = tmp("preview");
+        fs::write(dir.join("package.json"), r#"{"name":"p","scripts":{"dev":"vite","start":"node x.js"}}"#).unwrap();
+        let preview = preview_project(&dir).unwrap();
+        assert_eq!(preview.project, "p");
+        assert_eq!(preview.services.len(), 2);
+        assert!(!dir.join("devdeck.json").exists(), "预览不能落盘");
+    }
+
+    #[test]
+    fn imports_only_selected_services() {
+        let dir = tmp("pick");
+        fs::write(dir.join("package.json"), r#"{"name":"pick","scripts":{"dev":"vite","start":"node server.js"}}"#).unwrap();
+        let res = import_project_with(&dir, &["dev".to_string()]);
+        assert!(res.ok);
+        assert_eq!(res.services, Some(1));
+        let text = fs::read_to_string(dir.join("devdeck.json")).unwrap();
+        assert!(text.contains("\"id\": \"dev\""));
+        assert!(!text.contains("\"start\""));
+        let other = tmp("pick-empty");
+        fs::write(other.join("package.json"), r#"{"name":"pick","scripts":{"dev":"vite"}}"#).unwrap();
+        let empty = import_project_with(&other, &["nope".to_string()]);
+        assert!(!empty.ok);
+        assert!(empty.error.unwrap().contains("至少要选一个"));
+        assert!(!other.join("devdeck.json").exists(), "一个都没选就不能写文件");
     }
 
     #[test]

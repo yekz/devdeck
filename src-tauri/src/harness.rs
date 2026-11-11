@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_opener::OpenerExt;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -109,28 +108,64 @@ fn bundled_script_dir(app: &AppHandle) -> Option<PathBuf> {
     Some(nested)
 }
 
-/// 首次运行把打包进去的脚本铺到用户目录；之后不再覆盖，用户改过的东西要留住。
+/// 规则文件的 version 字段（读不出来返回 None）。
+fn rules_version(path: &std::path::Path) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    json.get("version")?.as_u64()
+}
+
+/// 内容一样就不写，避免每次启动都刷一遍磁盘、刷一堆日志。
+fn copy_if_changed(from: &std::path::Path, to: &std::path::Path) -> bool {
+    if !from.is_file() {
+        return false;
+    }
+    if let (Ok(a), Ok(b)) = (std::fs::read(from), std::fs::read(to)) {
+        if a == b {
+            return false;
+        }
+    }
+    match std::fs::copy(from, to) {
+        Ok(_) => {
+            crate::applog::log(&format!("清理脚本已更新 {}", to.display()));
+            true
+        }
+        Err(err) => {
+            crate::applog::log(&format!("清理脚本复制失败 {}: {err}", from.display()));
+            false
+        }
+    }
+}
+
+/// 把打包进去的清理脚本铺到用户目录（用户可写，改规则不用重装）。
+///
+/// 以前是「文件存在就整个跳过」，结果发版新增的规则永远到不了老用户手里——
+/// 用户那份 script_candidates 里排第一，会把打包的新版本挡住。现在分两种：
+/// - cleanup.mjs 是引擎，必须和规则配套，每次都以打包版本为准；
+/// - harness-rules.json 只在打包版本 version 更大时覆盖，用户手改过的（版本号自己往上加）留住。
 pub fn ensure_user_scripts(app: &AppHandle) {
     let target = user_script_dir();
-    let script = target.join("cleanup.mjs");
-    if script.is_file() {
-        return;
-    }
     let Some(src_dir) = bundled_script_dir(app) else {
         return;
     };
     if std::fs::create_dir_all(&target).is_err() {
         return;
     }
-    for name in ["cleanup.mjs", "harness-rules.json", "README.md"] {
-        let from = src_dir.join(name);
-        if from.is_file() {
-            let to = target.join(name);
-            match std::fs::copy(&from, &to) {
-                Ok(_) => crate::applog::log(&format!("清理脚本已铺到 {}", to.display())),
-                Err(err) => crate::applog::log(&format!("清理脚本复制失败 {}: {err}", from.display())),
-            }
+    for name in ["cleanup.mjs", "README.md"] {
+        copy_if_changed(&src_dir.join(name), &target.join(name));
+    }
+    let bundled_rules = src_dir.join("harness-rules.json");
+    let user_rules = target.join("harness-rules.json");
+    let replace = match (rules_version(&user_rules), rules_version(&bundled_rules)) {
+        (None, _) => true,
+        (Some(user), Some(bundled)) => bundled > user,
+        (Some(_), None) => false,
+    };
+    if replace {
+        if !user_rules.is_file() {
+            crate::applog::log("清理规则已铺好");
         }
+        copy_if_changed(&bundled_rules, &user_rules);
     }
 }
 
@@ -360,10 +395,12 @@ pub fn harness_log_read(file: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn harness_open_log_dir(app: AppHandle) {
-    let _ = app
-        .opener()
-        .open_path(log_dir().to_string_lossy().to_string(), None::<&str>);
+pub fn harness_open_log_dir() -> Result<(), String> {
+    let dir = log_dir();
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Err(format!("建不了日志目录 {}：{e}", dir.display()));
+    }
+    crate::proc::open_path(&dir)
 }
 
 // ── 定时 ────────────────────────────────────────────────────────────────────

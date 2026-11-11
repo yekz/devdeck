@@ -1,11 +1,11 @@
 {
-  "version": 2,
+  "version": 3,
   "platforms": [
     "win",
     "mac",
     "linux"
   ],
-  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。mac 路径按 Electron 惯例登记，待 mac 机器实测校正。",
+  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 update-scan（安装包缓存）并实测校正了更新缓存路径。",
   "defaults": {
     "keepDays": 3,
     "autoEnabled": true,
@@ -727,6 +727,58 @@
           "kind": "cache",
           "mode": "cache-scan",
           "depth": 1
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "installers",
+      "name": "安装包与旧版本",
+      "probes": [
+        "{caches}",
+        "{appdata}/Caches"
+      ],
+      "entries": [
+        {
+          "path": "{caches}",
+          "kind": "cache",
+          "mode": "updater-scan",
+          "os": [
+            "mac"
+          ],
+          "note": "electron-updater / Squirrel 下载的更新包缓存（* -updater、*.ShipIt、update.zip）"
+        },
+        {
+          "path": "{appdata}/Caches",
+          "kind": "cache",
+          "mode": "updater-scan",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/com.qoder.app.stable/updates",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/com.qodercn.app.stable/updates",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{localappdata}",
+          "kind": "cache",
+          "mode": "updater-scan",
+          "os": [
+            "win"
+          ]
         }
       ],
       "keep": []

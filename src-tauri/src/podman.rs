@@ -3,6 +3,7 @@
 //! - macOS：走 podman machine，直接调 `podman` CLI（PATH 补上 Homebrew）。
 //! 只解析 stdout：wsl.exe 会往 stderr 写噪音，混进来会污染 JSON。
 use crate::model::PodmanSettings;
+#[cfg(windows)]
 use crate::proc::silent;
 use serde::Deserialize;
 use std::process::Command;

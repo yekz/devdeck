@@ -937,6 +937,38 @@ pub fn build_shell_command(shell: &str, cmd: &str) -> Command {
     c
 }
 
+/// 用系统文件管理器打开路径（macOS：Finder；Windows：资源管理器；Linux：xdg-open）。
+///
+/// 不走 tauri-plugin-opener：它在 `with=None` 时先 `metadata()`，路径不存在就直接失败，
+/// 而调用方过去用 `let _ =` 吞掉错误 —— 用户看到的就是「点了没反应」。
+pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("路径不存在：{}", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg("--");
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("explorer");
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c
+    };
+    cmd.arg(path);
+    match cmd.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("系统打开命令失败（退出码 {:?}）", status.code())),
+        Err(e) => Err(format!("系统打开命令失败：{e}")),
+    }
+}
+
 #[cfg(test)]
 mod shell_tests {
     use super::*;

@@ -262,10 +262,23 @@ async fn pick_directory(app: AppHandle) -> Option<String> {
         .map(|p| p.to_string())
 }
 
+/// 「新增项目」第一步：扫出候选服务，先给用户勾选。
 #[tauri::command]
-async fn import_project_dir(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<ImportResult, String> {
+async fn preview_project_dir(dir: String) -> Result<crate::model::ImportPreview, String> {
+    importer::preview_project(std::path::Path::new(&dir))
+}
+
+/// 第二步：把用户勾选的服务写进 devdeck.json（services 为空＝全收）。
+#[tauri::command]
+async fn import_project_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir: String,
+    services: Option<Vec<String>>,
+) -> Result<ImportResult, String> {
     let path = std::path::PathBuf::from(&dir);
-    let result = importer::import_project(&path);
+    let ids = services.unwrap_or_default();
+    let result = importer::import_project_with(&path, &ids);
     if result.ok {
         let _ = add_scan_root(app.clone(), state, dir);
     }
@@ -288,7 +301,9 @@ fn open_service(app: AppHandle, state: State<'_, AppState>, id: String) {
             if let Ok(r) = state.reg.lock() {
                 if let Some(svc) = r.snapshot().groups.iter().flat_map(|g| g.services.clone()).find(|s| s.id == id) {
                     if let Some(path) = svc.project_path {
-                        let _ = app.opener().open_path(path, None::<&str>);
+                        if let Err(e) = proc::open_path(std::path::Path::new(&path)) {
+                            applog::log(&format!("打开项目目录失败：{e}"));
+                        }
                     }
                 }
             }
@@ -296,9 +311,10 @@ fn open_service(app: AppHandle, state: State<'_, AppState>, id: String) {
     }
 }
 
+/// 打开目录/文件；失败时把原因还给前端，别再静默吞掉（点了没反应）。
 #[tauri::command]
-fn open_path(app: AppHandle, path: String) {
-    let _ = app.opener().open_path(path, None::<&str>);
+fn open_path(path: String) -> Result<(), String> {
+    proc::open_path(std::path::Path::new(&path))
 }
 
 #[tauri::command]
@@ -308,7 +324,7 @@ fn open_url(app: AppHandle, url: String) {
 
 /// 打开某个服务落到磁盘的日志文件；文件还没生成（服务没跑过）就打开 logs 目录。
 #[tauri::command]
-fn open_log_file(app: AppHandle, id: String) {
+fn open_log_file(id: String) {
     let file = config::log_path(&id);
     let target = if file.exists() {
         file
@@ -317,7 +333,9 @@ fn open_log_file(app: AppHandle, id: String) {
         let _ = std::fs::create_dir_all(&dir);
         dir
     };
-    let _ = app.opener().open_path(target.to_string_lossy().to_string(), None::<&str>);
+    if let Err(e) = proc::open_path(&target) {
+        applog::log(&format!("打开日志失败：{e}"));
+    }
 }
 
 /// 面板宽度：窄 400（列表）、宽 724（右侧日志）。
@@ -852,6 +870,7 @@ pub fn run() {
             remove_scan_root,
             pick_directory,
             import_project_dir,
+            preview_project_dir,
             open_service,
             open_path,
             open_url,

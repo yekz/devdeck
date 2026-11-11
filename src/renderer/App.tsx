@@ -1,6 +1,17 @@
 /** DevDeck 面板：栅格布局 + 明暗变量 + 右侧日志（定稿 dir-4-final 的实现）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppLogLine, McpInfo, Platform, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
+import type {
+  AppLogLine,
+  ImportPreview,
+  ImportService,
+  McpInfo,
+  Platform,
+  ServiceAction,
+  ServiceView,
+  Settings,
+  Snapshot,
+  ViewShortcuts,
+} from '../shared/types';
 import { api } from './api';
 import CleanupView from './cleanup/CleanupView';
 import CleanupSettingsPanel from './cleanup/CleanupSettingsPanel';
@@ -71,6 +82,65 @@ function comboFromEvent(event: ComboEvent): string | null {
   else key = SPECIAL_KEYS[code];
   if (!key) return null;
   return [...mods, key].join('+');
+}
+
+/** 设置页把规范名 Super 显示成 macOS 用户熟悉的 Cmd。 */
+function shortcutLabel(spec: string, platform: Platform): string {
+  return platform === 'macos' ? spec.replace(/\bSuper\b/g, 'Cmd') : spec;
+}
+
+/** 视图切换快捷键的出厂默认：Windows 用 Ctrl（Win+数字是系统任务栏），其余用 Super。 */
+function defaultViewShortcuts(platform: Platform): ViewShortcuts {
+  const m = platform === 'windows' ? 'Ctrl' : 'Super';
+  return { panel: `${m}+1`, cleanup: `${m}+2`, settings: `${m}+3` };
+}
+
+const VIEW_KEYS = [
+  { key: 'panel', label: '服务' },
+  { key: 'cleanup', label: '清理' },
+  { key: 'settings', label: '设置' },
+] as const;
+
+/** 修饰键别名归一化，容错手改过的配置（Cmd/Meta/Win→Super、Control→Ctrl、Option→Alt）。 */
+const MOD_ALIASES: Record<string, string> = {
+  ctrl: 'ctrl', control: 'ctrl',
+  alt: 'alt', option: 'alt',
+  shift: 'shift',
+  super: 'super', meta: 'super', cmd: 'super', win: 'super',
+};
+function normSpec(spec: string): string {
+  return spec
+    .split('+')
+    .map((t) => {
+      const low = t.trim().toLowerCase();
+      return MOD_ALIASES[low] ?? low;
+    })
+    .join('+');
+}
+
+/** 拆成「修饰键集合 + 主键」，修饰键顺序无关（手改配置可能写成 Super+Shift+K）。 */
+function splitSpec(s: string): { mods: string[]; key: string } {
+  const parts = normSpec(s).split('+');
+  return { mods: parts.slice(0, -1).sort(), key: parts[parts.length - 1] };
+}
+
+/** 两个 spec 是否等价（别名归一 + 修饰键顺序无关）。 */
+function specEquals(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const x = splitSpec(a);
+  const y = splitSpec(b);
+  return x.key === y.key && x.mods.length === y.mods.length && x.mods.every((m, i) => m === y.mods[i]);
+}
+
+/** 把按下的键翻成规范写法，和配置里的 spec 比较。 */
+function eventMatchesSpec(event: ComboEvent, spec: string): boolean {
+  const got = comboFromEvent(event);
+  return !!got && specEquals(got, spec);
+}
+
+/** 视图快捷键必须带修饰键（裸字母会跟打字/搜索打架）；功能键可裸用。 */
+function validViewSpec(spec: string): boolean {
+  return /(Ctrl|Alt|Shift|Super)\+/.test(spec) || /^F([1-9]|1[0-9]|2[0-4])$/.test(spec);
 }
 
 function prettyUrl(url: string): string {
@@ -217,6 +287,10 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [conflict, setConflict] = useState<Conflict | null>(null);
+  /** 「新增项目」扫描结果：先让用户勾选要注册的服务，再写 devdeck.json。 */
+  const [importDraft, setImportDraft] = useState<
+    (ImportPreview & { dir: string; picked: Set<string> }) | null
+  >(null);
   // MCP：底栏状态徽标 + 「MCP 接入」说明弹窗
   const [mcp, setMcp] = useState<McpInfo | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
@@ -637,15 +711,28 @@ export function App() {
   const pickAndImport = useCallback(async () => {
     const dir = await api.pickDirectory();
     if (!dir) return;
-    const result = await api.importProject(dir);
+    try {
+      const preview = await api.previewProject(dir);
+      setImportDraft({ ...preview, dir, picked: new Set(preview.services.map((svc) => svc.id)) });
+    } catch (error) {
+      showToast(String(error), true);
+    }
+  }, [showToast]);
+
+  /** 勾选完再落盘：只写用户选中的服务。 */
+  const confirmImport = useCallback(async () => {
+    if (!importDraft) return;
+    const draft = importDraft;
+    setImportDraft(null);
+    const result = await api.importProject(draft.dir, [...draft.picked]);
     if (result.ok) {
-      await api.addScanRoot(dir);
+      await api.addScanRoot(draft.dir);
       showToast(`已写入 ${result.written ?? 'devdeck.json'}，注册 ${result.services ?? 0} 个服务`);
       await api.refresh();
     } else {
       showToast(result.error ?? '导入失败', true);
     }
-  }, [showToast]);
+  }, [importDraft, showToast]);
 
   const refresh = useCallback(async () => {
     await api.refresh();
@@ -671,12 +758,27 @@ export function App() {
     [flat, showToast],
   );
 
+  // 视图切换快捷键：兼容旧配置（缺字段时回落到按平台推导的默认值）。
+  const viewShortcuts = useMemo(
+    () => snapshot?.settings.ui.viewShortcuts ?? defaultViewShortcuts(platform),
+    [snapshot?.settings.ui.viewShortcuts, platform],
+  );
+
   // 键盘
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /input|select|textarea/i.test(target.tagName)) return;
-      const index = current ? flat.findIndex((svc) => svc.id === current.id) : -1;
+
+      // 视图切换在三个视图下都生效；设置页录制时用捕获阶段 stopImmediatePropagation 拦下，不会误切视图。
+      for (const v of VIEW_KEYS) {
+        if (eventMatchesSpec(event, viewShortcuts[v.key])) {
+          event.preventDefault();
+          setView(v.key);
+          return;
+        }
+      }
+
 
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -738,7 +840,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, current, flat, shown, busy, selected, query, runAction, focusSearch]);
+  }, [view, current, flat, shown, busy, selected, query, runAction, focusSearch, viewShortcuts]);
 
   const hasError = flat.some((svc) => svc.state === 'error');
   const running = snapshot?.runningCount ?? 0;
@@ -1218,6 +1320,53 @@ export function App() {
             </div>
           ) : null}
 
+          {importDraft ? (
+            <div className="modal" role="dialog" aria-modal="true">
+              <div className="mbox import-box">
+                <b>接入「{importDraft.project}」</b>
+                <p>扫描到 {importDraft.services.length} 个可注册的服务，勾选要加入 DevDeck 的：</p>
+                <div className="import-list">
+                  {importDraft.services.map((svc: ImportService) => {
+                    const on = importDraft.picked.has(svc.id);
+                    return (
+                      <label className={`import-row${on ? ' on' : ''}`} key={svc.id}>
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={() =>
+                            setImportDraft((prev) => {
+                              if (!prev) return prev;
+                              const picked = new Set(prev.picked);
+                              if (picked.has(svc.id)) picked.delete(svc.id);
+                              else picked.add(svc.id);
+                              return { ...prev, picked };
+                            })
+                          }
+                        />
+                        <span className="import-nm">{svc.name || svc.id}</span>
+                        <code className="import-cmd">{svc.cmd ?? '—'}</code>
+                        <span className="import-port">{svc.port ? `:${svc.port}` : '—'}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="mact">
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={!importDraft.picked.size}
+                    onClick={() => void confirmImport()}
+                  >
+                    加入 {importDraft.picked.size} 个服务
+                  </button>
+                  <button type="button" className="mini plain" onClick={() => setImportDraft(null)}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {mcpOpen ? (
             <div className="modal" role="dialog" aria-modal="true" onClick={() => setMcpOpen(false)}>
               <div className="mbox mcp-box" onClick={(event) => event.stopPropagation()}>
@@ -1285,12 +1434,6 @@ export function App() {
             <button type="button" onClick={() => void refresh()}>
               刷新
             </button>
-            <button type="button" onClick={() => setView('cleanup')}>
-              清理
-            </button>
-            <button type="button" onClick={() => setView('settings')}>
-              设置
-            </button>
             <button type="button" className="mcp" title="MCP 接入说明" onClick={() => setMcpOpen(true)}>
               <i className={mcp?.ready ? 'on' : ''} />
               {mcp?.ready && mcp.port ? `MCP 已就绪 :${mcp.port}` : 'MCP 未启动'}
@@ -1329,6 +1472,9 @@ function SettingsView({ snapshot, platform, onToast, onBack, onImport }: Setting
   const [hotkeyDraft, setHotkeyDraft] = useState(snapshot?.settings.ui.hotkey ?? 'Alt+Shift+D');
   const [hotkeyRecording, setHotkeyRecording] = useState(false);
   const [hotkeyError, setHotkeyError] = useState('');
+  // 视图切换快捷键录制：记录正在录哪一个视图，null = 没在录。
+  const [viewRecording, setViewRecording] = useState<keyof ViewShortcuts | null>(null);
+  const [viewShortcutError, setViewShortcutError] = useState('');
   // 设置按模块分三个二级 tab：服务 / 清理 / 通用
   const [tab, setTab] = useState<'service' | 'cleanup' | 'general'>('service');
   // macOS 的 WKWebView 不会因为鼠标点击把焦点给 <button>，只挂 onKeyDown 的话
@@ -1359,6 +1505,53 @@ function SettingsView({ snapshot, platform, onToast, onBack, onImport }: Setting
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [hotkeyRecording, onToast, platform]);
+
+  const patch = useCallback(
+    async (update: Partial<Settings>) => {
+      try {
+        const next = await api.setSettings(update);
+        setSettings(next);
+      } catch (err) {
+        onToast(`保存失败：${(err as Error).message}`, true);
+      }
+    },
+    [onToast],
+  );
+
+  // 录制视图切换快捷键：同样走 window 捕获，跟按钮焦点无关；改完写回 ui.viewShortcuts。
+  useEffect(() => {
+    if (!viewRecording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.key === 'Escape' || event.code === 'Escape') {
+        setViewRecording(null);
+        return;
+      }
+      const spec = comboFromEvent(event);
+      if (!spec) return; // 只按了修饰键，继续等主键
+      if (!validViewSpec(spec)) {
+        setViewShortcutError('视图切换需要带修饰键（如 Cmd / Ctrl / Alt / Shift），不能只用一个字母');
+        setViewRecording(null);
+        return;
+      }
+      const current = settings?.ui.viewShortcuts ?? defaultViewShortcuts(platform);
+      const others = VIEW_KEYS.filter((v) => v.key !== viewRecording);
+      if (others.some((v) => specEquals(current[v.key], spec))) {
+        const taken = others.find((v) => specEquals(current[v.key], spec));
+        setViewShortcutError(`这个组合已被「${taken?.label ?? '其他视图'}」占用`);
+        setViewRecording(null);
+        return;
+      }
+      const nextShortcuts: ViewShortcuts = { ...current, [viewRecording]: spec };
+      setViewRecording(null);
+      setViewShortcutError('');
+      void patch({ ui: { ...(settings?.ui ?? snapshot!.settings.ui), viewShortcuts: nextShortcuts } });
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [viewRecording, settings, platform, patch, snapshot]);
+
   // 存储用 Super（跨平台规范名），macOS 上显示成用户熟悉的 Cmd
   const hotkeyLabel = platform === 'macos' ? hotkeyDraft.replace(/\bSuper\b/g, 'Cmd') : hotkeyDraft;
 
@@ -1372,18 +1565,6 @@ function SettingsView({ snapshot, platform, onToast, onBack, onImport }: Setting
       setHotkeyDraft(settings.ui.hotkey);
     }
   }, [settings]);
-
-  const patch = useCallback(
-    async (update: Partial<Settings>) => {
-      try {
-        const next = await api.setSettings(update);
-        setSettings(next);
-      } catch (err) {
-        onToast(`保存失败：${(err as Error).message}`, true);
-      }
-    },
-    [onToast],
-  );
 
   if (!settings) {
     return (
@@ -1614,6 +1795,46 @@ function SettingsView({ snapshot, platform, onToast, onBack, onImport }: Setting
           </button>
         </div>
         {hotkeyError ? <div className="pathline err">{hotkeyError}</div> : null}
+
+        <h4>视图切换快捷键</h4>
+        <div className="opt">
+          <span className="k">
+            服务 / 清理 / 设置
+            <small>面板内直接切换主视图；点方框按下组合键，Esc 取消；留空即禁用</small>
+          </span>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setViewShortcutError('');
+              void patch({ ui: { ...settings.ui, viewShortcuts: defaultViewShortcuts(platform) } });
+            }}
+          >
+            恢复默认
+          </button>
+        </div>
+        {VIEW_KEYS.map((v) => {
+          const raw = settings.ui.viewShortcuts?.[v.key] ?? defaultViewShortcuts(platform)[v.key];
+          const recording = viewRecording === v.key;
+          return (
+            <div className="opt" key={v.key}>
+              <span className="k">{v.label}</span>
+              <button
+                type="button"
+                className={'hotkey' + (recording ? ' rec' : '')}
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  setViewShortcutError('');
+                  setViewRecording(v.key);
+                }}
+                onBlur={() => setViewRecording((prev) => (prev === v.key ? null : prev))}
+              >
+                {recording ? '按下快捷键…' : raw ? shortcutLabel(raw, platform) : '已禁用'}
+              </button>
+            </div>
+          );
+        })}
+        {viewShortcutError ? <div className="pathline err">{viewShortcutError}</div> : null}
 
         <h4>启动时自动拉起</h4>
         <label className="opt">

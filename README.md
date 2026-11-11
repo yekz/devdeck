@@ -76,6 +76,7 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 | `/` | 跳到搜索框 |
 | `Esc` | 逐层退：设置 → 面板 → 清搜索词 → 取消选中 → 收起窗口 |
 | `Alt+Shift+D` | 全局开合面板（macOS 上 Alt 就是 Option；设置 → 全局快捷键：点一下方框，直接按下想要的组合键；`Esc` 取消，只按修饰键不算） |
+| `Cmd+1` / `Cmd+2` / `Cmd+3` | 切到 服务 / 清理 / 设置（Windows 上是 `Ctrl+1/2/3`；设置 → 通用 → 视图切换快捷键可以改成任意组合，三个不能撞；这些是面板内的键，面板没开时不生效） |
 
 ## 定时探活
 
@@ -299,6 +300,6 @@ docs/         截图与设计文档
 - **进程/端口**：进程表走 `ps -Ao pid=,ppid=,time=,rss=`（500ms 缓存，一次 tick 只抓一次），端口占用走 `lsof -t -iTCP:<port> -sTCP:LISTEN`，探活用 `kill(pid, 0)`。
 - **窗口**：贴菜单栏图标下方弹出；多显示器按屏幕原点（可能为负）夹边界；首次显示后记住位置。
 - **Podman**：走本机 `podman` CLI / Podman machine，设置页自动隐藏 WSL 专属项。
-- **快捷键**：录制时不依赖按钮焦点（WKWebView 点按钮不会聚焦），在 window 捕获按键；组合内部存 `Super`，macOS 设置页显示成 `Cmd`。
+- **快捷键**：录制时不依赖按钮焦点（WKWebView 点按钮不会聚焦），在 window 捕获按键；组合内部存 `Super`，macOS 设置页显示成 `Cmd`。视图切换（`Cmd+1/2/3`）是面板内监听，不走系统全局快捷键（`Win+数字` 在 Windows 上是任务栏切换，注册不上）。
 
 仓库：`git@gitee.com:yechonghuo/chonghuo_deck.git`

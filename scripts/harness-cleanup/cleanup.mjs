@@ -243,6 +243,25 @@ const LOG_DIR_NAMES = new Set(['logs', 'log']);
 
 const GUID_RE = /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i;
 
+/**
+ * 这个子目录是不是「更新包缓存」：
+ * - *-updater / *.ShipIt：electron-updater 与 Squirrel.Mac 的固定命名；
+ * - 名字没规律但根下躺着 update.zip / update-info.json / current.blockmap 的（如 Trae CN）。
+ */
+function looksLikeUpdater(dir, name) {
+  if (/-updater$/i.test(name) || /\.ShipIt$/i.test(name)) return true;
+  try {
+    const kids = fs.readdirSync(lp(dir));
+    return (
+      kids.includes('update.zip') ||
+      kids.includes('update-info.json') ||
+      kids.includes('current.blockmap')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function matchTemp(name, patterns) {
   for (const pat of patterns) {
     if (pat === '{GUID}') {
@@ -308,6 +327,33 @@ function planEntry(entry, cutoff, rules) {
       if (w.newest >= cutoff) continue;
       if (w.hasProtected) continue; // 目录里有状态库：整体不删，留给 files 模式兜
       units.push({ path: full, files: w.files, bytes: w.bytes, kind: e.isDirectory() ? 'dir' : 'file' });
+    }
+    return { units, scan, missing: false };
+  }
+
+  // updater-scan：安装包缓存。electron-updater 的 *-updater 目录、Squirrel 的 .ShipIt，
+  // 还有 Trae CN 这种把 update.zip 直接摊在缓存根下的。只认「明显是更新缓存」的子目录，
+  // 免得分不清就把同级的通用缓存也一起端了。
+  if (mode === 'updater-scan') {
+    let children;
+    try {
+      children = fs.readdirSync(lp(root), { withFileTypes: true });
+    } catch {
+      return { units, scan, missing: false };
+    }
+    for (const e of children) {
+      if (!e.isDirectory() || e.isSymbolicLink()) continue;
+      const full = path.join(root, e.name);
+      if (!looksLikeUpdater(full, e.name)) continue;
+      const w = walk(full, cutoff, undefined);
+      scan.files += w.files;
+      scan.bytes += w.bytes;
+      scan.dirs += 1;
+      if (!w.files) continue;
+      // 最近还在下载的更新包不碰：可能是一次进行中的升级
+      if (w.newest >= cutoff) continue;
+      if (w.hasProtected) continue;
+      units.push({ path: full, files: w.files, bytes: w.bytes, kind: 'dir' });
     }
     return { units, scan, missing: false };
   }

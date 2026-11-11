@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { ActionResult, AppLogLine, DevdeckApi, ImportResult, LogChunk, McpInfo, Platform, ServiceAction, Settings, Snapshot } from '../shared/types';
+import type { ActionResult, AppLogLine, DevdeckApi, ImportPreview, ImportResult, LogChunk, McpInfo, Platform, ServiceAction, Settings, Snapshot } from '../shared/types';
 
 let followId: string | null = null;
 const logSubs = new Set<(chunk: LogChunk) => void>();
@@ -69,7 +69,9 @@ export const api: DevdeckApi = {
   pickDirectory: () => invoke<string | null>('pick_directory'),
   addScanRoot: (dir: string) => invoke<Settings>('add_scan_root', { dir }),
   removeScanRoot: (dir: string) => invoke<Settings>('remove_scan_root', { dir }),
-  importProject: (dir: string) => invoke<ImportResult>('import_project_dir', { dir }),
+  previewProject: (dir: string) => invoke<ImportPreview>('preview_project_dir', { dir }),
+  importProject: (dir: string, services?: string[]) =>
+    invoke<ImportResult>('import_project_dir', { dir, services }),
   getSettings: () => invoke<Settings>('get_settings'),
   // 只发改动到的字段：后端做深合并，不再整表覆盖
   setSettings: (patch: Partial<Settings>) => invoke<Settings>('set_settings', { patch }),

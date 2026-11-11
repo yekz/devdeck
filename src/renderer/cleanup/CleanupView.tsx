@@ -34,7 +34,19 @@ const PATH_ROOTS = [
   '%SystemRoot%\\',
   '%TEMP%\\',
   '%TMP%\\',
+  '~/',
   '~\\',
+  // 清理引擎在 macOS 用 display() 把绝对路径压成 {token} 短路径
+  '{appdata}/',
+  '{appdata}\\',
+  '{caches}/',
+  '{caches}\\',
+  '{logs}/',
+  '{logs}\\',
+  '{home}/',
+  '{localappdata}/',
+  '{temp}/',
+  '{programdata}/',
 ];
 
 // ── 格式化 ────────────────────────────────────────────────────────────────
@@ -137,8 +149,27 @@ const ENV_BASES: Record<string, keyof PathBases> = {
   TMP: 'temp',
 };
 
+/** cleanup.mjs 的 display() 在 macOS 把绝对路径压成 {token} 短路径，
+ *  TOKENS 表（脚本 47-55 行）定义了这些 token 的展开值；这里按同一套规则还原，
+ *  open_path 只认绝对路径。脚本首次运行会被铺到用户目录且不再覆盖，
+ *  所以旧脚本吐出来的 token 也得在前端认得。 */
+const TOKEN_RE = /\{(home|appdata|localappdata|caches|logs|temp|programdata)\}/gi;
+function tokenBases(bases: PathBases): Record<string, string> {
+  return {
+    home: bases.home,
+    appdata: `${bases.home}/Library/Application Support`,
+    localappdata: `${bases.home}/Library/Application Support`,
+    caches: `${bases.home}/Library/Caches`,
+    logs: `${bases.home}/Library/Logs`,
+    temp: bases.temp,
+    programdata: '/Library/Application Support',
+  };
+}
+
 function expandPath(raw: string, bases: PathBases): string {
-  let out = raw.replace(/^~(?=$|[\\/])/, bases.home);
+  const tb = tokenBases(bases);
+  let out = raw.replace(TOKEN_RE, (match, name: string) => tb[name.toLowerCase()] ?? match);
+  out = out.replace(/^~(?=$|[\\/])/, bases.home);
   out = out.replace(/%([A-Za-z_]+)%/g, (match, name: string) => {
     const key = ENV_BASES[name.toUpperCase()];
     return key ? bases[key] : match;
@@ -146,7 +177,8 @@ function expandPath(raw: string, bases: PathBases): string {
   return out;
 }
 
-const isAbsolutePath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
+const isAbsolutePath = (path: string) =>
+  path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
 
 function errText(error: unknown): string {
   if (typeof error === 'string') return error;

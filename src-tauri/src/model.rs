@@ -142,6 +142,32 @@ impl Default for PodmanSettings {
     }
 }
 
+/// 面板内切换三个主视图的快捷键（服务 / 清理 / 设置）。
+/// 只在本应用窗口里生效，不占全局快捷键；存进配置，重启后仍有效。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewShortcuts {
+    pub panel: String,
+    pub cleanup: String,
+    pub settings: String,
+}
+
+impl Default for ViewShortcuts {
+    fn default() -> Self {
+        // Windows 上 Win+数字是任务栏系统快捷键，收不到；改用 Ctrl+数字。
+        // macOS / Linux 用 Super（mac 上就是 Cmd）。
+        #[cfg(windows)]
+        let m = "Ctrl";
+        #[cfg(not(windows))]
+        let m = "Super";
+        Self {
+            panel: format!("{m}+1"),
+            cleanup: format!("{m}+2"),
+            settings: format!("{m}+3"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiSettings {
@@ -158,6 +184,9 @@ pub struct UiSettings {
     /// 主题：auto（跟随系统）/ light / dark
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// 面板内切换主视图的快捷键（Cmd/Ctrl + 1/2/3），可在设置里改
+    #[serde(default)]
+    pub view_shortcuts: ViewShortcuts,
 }
 
 fn default_theme() -> String {
@@ -179,6 +208,7 @@ impl Default for UiSettings {
             health_check: true,
             hotkey: default_hotkey(),
             theme: default_theme(),
+            view_shortcuts: ViewShortcuts::default(),
         }
     }
 }
@@ -349,6 +379,13 @@ pub struct ImportResult {
     pub services: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// 「新增项目」的第一步：只扫描、不落盘，让用户勾选要注册的服务。
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportPreview {
+    pub project: String,
+    pub services: Vec<ServiceDef>,
 }
 
 #[derive(Debug, Clone, Serialize)]

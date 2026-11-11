@@ -827,6 +827,19 @@ textarea {
   background: var(--hot);
   animation: hk-pulse 1.2s ease-in-out infinite;
 }
+.opt .link {
+  font: 600 11.5px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.opt .link:hover {
+  background: var(--hot);
+}
 @keyframes hk-pulse {
   0%, 100% { border-color: var(--red); }
   50% { border-color: transparent; }
@@ -1064,6 +1077,62 @@ textarea {
   display: flex;
   gap: 8px;
 }
+/* 「新增项目」：勾选要注册的扫描结果 */
+.import-box {
+  max-width: 460px;
+  width: min(460px, 100%);
+}
+.import-list {
+  max-height: 260px;
+  overflow: auto;
+  margin: 2px 0 14px;
+  border: 1px solid var(--hair);
+}
+.import-row {
+  display: grid;
+  grid-template-columns: 16px minmax(70px, 1fr) minmax(0, 1.4fr) 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--hair);
+  cursor: pointer;
+}
+.import-row:last-child {
+  border-bottom: 0;
+}
+.import-row:hover {
+  background: var(--hover);
+}
+.import-row input {
+  accent-color: var(--red);
+  margin: 0;
+}
+.import-row .import-nm {
+  font: 600 12px var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-row .import-cmd {
+  font: 400 10.5px var(--mono);
+  color: var(--mut);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-row .import-port {
+  font: 400 10.5px var(--mono);
+  color: var(--mut);
+  text-align: right;
+}
+.import-row:not(.on) .import-nm,
+.import-row:not(.on) .import-port {
+  opacity: 0.55;
+}
+.import-box .mact {
+  justify-content: flex-end;
+}
+
 
 /* ── 运行中的服务：整行淡绿底（挑出来的低饱和绿，跟上下的纸质底不打架） ── */
 .panel {

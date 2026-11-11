@@ -464,6 +464,7 @@
 
 .cln-table {
   width: 100%;
+  min-width: 620px; /* 窄面板让表格横向滚动，而不是把「274.4 MB」挤成省略号 */
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -491,27 +492,27 @@
 
 /* 7 列的固定宽度；前 3 列在窄屏整体隐藏 */
 .cln-table thead th:nth-child(2) {
-  width: 78px;
+  width: 84px;
 }
 
 .cln-table thead th:nth-child(3) {
-  width: 76px;
+  width: 82px;
 }
 
 .cln-table thead th:nth-child(4) {
-  width: 78px;
+  width: 84px;
 }
 
 .cln-table thead th:nth-child(5) {
-  width: 94px;
+  width: 96px;
 }
 
 .cln-table thead th:nth-child(6) {
-  width: 78px;
+  width: 82px;
 }
 
 .cln-table thead th:nth-child(7) {
-  width: 76px;
+  width: 80px;
 }
 
 .cln-table tbody tr {
@@ -541,7 +542,7 @@
 
 .cln-table tbody td {
   height: 46px;
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--hair);
   vertical-align: middle;
   font-family: var(--mono);
