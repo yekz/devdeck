@@ -1,4 +1,7 @@
-//! Podman（WSL 内的 rootful 域）：列表 / 启停 / 日志，全部走 wsl.exe + podman CLI。
+//! Podman：列表 / 启停 / 日志。
+//! - Windows：容器在 WSL 的 rootful 域里，走 `wsl.exe -d <发行版> -u root -e podman ...`；
+//! - macOS：走 podman machine，直接调 `podman` CLI（PATH 补上 Homebrew）。
+//! 只解析 stdout：wsl.exe 会往 stderr 写噪音，混进来会污染 JSON。
 use crate::model::PodmanSettings;
 use crate::proc::silent;
 use serde::Deserialize;
@@ -42,6 +45,7 @@ pub fn filter_stderr(stderr: &str) -> String {
         .join("\n")
 }
 
+#[cfg(windows)]
 pub fn wsl_args(cfg: &PodmanSettings, podman_args: &[&str]) -> Vec<String> {
     let mut args = vec!["-d".to_string(), cfg.distro.clone()];
     if cfg.rootful {
@@ -54,7 +58,9 @@ pub fn wsl_args(cfg: &PodmanSettings, podman_args: &[&str]) -> Vec<String> {
     args
 }
 
-pub fn run_wsl(cfg: &PodmanSettings, podman_args: &[&str], timeout_ms: u64) -> ExecOutcome {
+/// 跑一条 podman 子命令（带超时）。Windows 走 wsl.exe。
+#[cfg(windows)]
+pub fn run_podman(cfg: &PodmanSettings, podman_args: &[&str], timeout_ms: u64) -> ExecOutcome {
     let args = wsl_args(cfg, podman_args);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -72,6 +78,39 @@ pub fn run_wsl(cfg: &PodmanSettings, podman_args: &[&str], timeout_ms: u64) -> E
             code: -1,
             stdout: String::new(),
             stderr: format!("wsl 超时（{}ms）", timeout_ms),
+        },
+    }
+}
+
+/// macOS 上 podman machine 没起来时会很快报错，上层按「podman 不可用」显示，
+/// 不会卡住界面。
+#[cfg(unix)]
+pub fn run_podman(_cfg: &PodmanSettings, podman_args: &[&str], timeout_ms: u64) -> ExecOutcome {
+    let args: Vec<String> = podman_args.iter().map(|s| s.to_string()).collect();
+    let path = crate::proc::shell_path();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut cmd = Command::new("podman");
+        cmd.args(&args).env("PATH", path);
+        let out = cmd.output();
+        let _ = tx.send(out);
+    });
+    match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+        Ok(Ok(out)) => ExecOutcome {
+            code: out.status.code().unwrap_or(-1),
+            stdout: decode(&out.stdout),
+            stderr: filter_stderr(&decode(&out.stderr)),
+        },
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => ExecOutcome {
+            code: -1,
+            stdout: String::new(),
+            stderr: "找不到 podman（macOS 可 brew install podman，再 podman machine start）".into(),
+        },
+        Ok(Err(e)) => ExecOutcome { code: -1, stdout: String::new(), stderr: e.to_string() },
+        Err(_) => ExecOutcome {
+            code: -1,
+            stdout: String::new(),
+            stderr: format!("podman 超时（{}ms）", timeout_ms),
         },
     }
 }
@@ -175,10 +214,10 @@ pub fn map_state(state: &str) -> &'static str {
 }
 
 pub fn list_containers(cfg: &PodmanSettings) -> Result<Vec<Container>, String> {
-    let run = run_wsl(cfg, &["ps", "-a", "--format", "json"], 6000);
+    let run = run_podman(cfg, &["ps", "-a", "--format", "json"], 6000);
     if run.code != 0 {
         let reason = if !run.stderr.is_empty() { run.stderr } else { run.stdout.trim().to_string() };
-        let reason = if reason.is_empty() { format!("wsl/podman 退出码 {}", run.code) } else { reason };
+        let reason = if reason.is_empty() { format!("podman 退出码 {}", run.code) } else { reason };
         return Err(reason.lines().next().unwrap_or("podman 不可用").chars().take(200).collect());
     }
     if run.stdout.trim().is_empty() && !run.stderr.is_empty() {
@@ -194,7 +233,7 @@ pub fn container_action(cfg: &PodmanSettings, name: &str, action: &str) -> Resul
         vec![action.to_string(), name.to_string()]
     };
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let run = run_wsl(cfg, &refs, 30_000);
+    let run = run_podman(cfg, &refs, 30_000);
     if run.code != 0 {
         let msg = if !run.stderr.is_empty() { run.stderr } else { run.stdout };
         let msg = if msg.trim().is_empty() { format!("退出码 {}", run.code) } else { msg };
@@ -206,7 +245,7 @@ pub fn container_action(cfg: &PodmanSettings, name: &str, action: &str) -> Resul
 pub fn container_logs(cfg: &PodmanSettings, name: &str, tail: u32) -> Result<String, String> {
     let args = vec!["logs".to_string(), "--tail".into(), tail.max(1).to_string(), name.to_string()];
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let run = run_wsl(cfg, &refs, 8000);
+    let run = run_podman(cfg, &refs, 8000);
     let text = if run.stdout.is_empty() { run.stderr } else { run.stdout };
     if run.code != 0 && text.trim().is_empty() {
         return Err(format!("退出码 {}", run.code));
@@ -266,6 +305,7 @@ mod tests {
         assert_eq!(filter_stderr(s), "Error: no such container");
     }
 
+    #[cfg(windows)]
     #[test]
     fn builds_wsl_arguments() {
         let mut cfg = PodmanSettings::default();
@@ -350,7 +390,7 @@ pub fn parse_stats(raw: &str) -> std::collections::HashMap<String, ContainerStat
 pub fn container_stats(
     cfg: &PodmanSettings,
 ) -> Result<std::collections::HashMap<String, ContainerStat>, String> {
-    let run = run_wsl(cfg, &["stats", "--no-stream", "--format", "json"], 10_000);
+    let run = run_podman(cfg, &["stats", "--no-stream", "--format", "json"], 10_000);
     if run.code == 0 && !run.stdout.trim().is_empty() {
         return Ok(parse_stats(&run.stdout));
     }

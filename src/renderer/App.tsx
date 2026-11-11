@@ -1,6 +1,6 @@
 /** DevDeck 面板：栅格布局 + 明暗变量 + 右侧日志（定稿 dir-4-final 的实现）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppLogLine, McpInfo, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
+import type { AppLogLine, McpInfo, Platform, ServiceAction, ServiceView, Settings, Snapshot } from '../shared/types';
 import { api } from './api';
 
 type View = 'panel' | 'settings';
@@ -51,8 +51,10 @@ const SPECIAL_KEYS: Record<string, string> = {
   Backslash: 'Backslash',
 };
 
+type ComboEvent = Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>;
+
 /** 把「按下的一下」翻译成 Alt+Shift+D 这种写法；只按修饰键返回 null */
-function comboFromEvent(event: React.KeyboardEvent): string | null {
+function comboFromEvent(event: ComboEvent): string | null {
   if (/^(Control|Alt|Shift|Meta)(Left|Right)$/.test(event.code)) return null;
   const mods: string[] = [];
   if (event.ctrlKey) mods.push('Ctrl');
@@ -250,8 +252,25 @@ export function App() {
   const dragRef = useRef<'v' | 'h' | null>(null);
   const [appLog, setAppLog] = useState<AppLogLine[]>([]);
   const [sideTab, setSideTab] = useState<'svc' | 'app'>('app');
+  const [platform, setPlatform] = useState<Platform>(() =>
+    /Mac/i.test(navigator.userAgent) ? 'macos' : /Linux/i.test(navigator.userAgent) ? 'linux' : 'windows',
+  );
   const vDrag = useRef(false);
   const hDrag = useRef(false);
+
+  // 以 Rust 侧的 cfg 为准（navigator.userAgent 只用于首帧不闪）
+  useEffect(() => {
+    let alive = true;
+    void api
+      .platform()
+      .then((p) => {
+        if (alive) setPlatform(p);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
@@ -1125,7 +1144,10 @@ export function App() {
           {snapshot && !snapshot.podman.available ? (
             <div className="banner">
               <b>PODMAN</b>
-              {snapshot.podman.error || `WSL 发行版 ${snapshot.podman.distro} 不可用`}
+              {snapshot.podman.error ||
+                (platform === 'windows' && snapshot.podman.distro
+                  ? `WSL 发行版 ${snapshot.podman.distro} 不可用`
+                  : 'Podman 不可用（macOS 先执行 podman machine start）')}
             </div>
           ) : null}
           {snapshot && snapshot.configErrors.length ? (
@@ -1156,6 +1178,7 @@ export function App() {
       ) : (
         <SettingsView
           snapshot={snapshot}
+          platform={platform}
           onToast={showToast}
           onBack={() => setView('panel')}
           onImport={() => void pickAndImport()}
@@ -1169,37 +1192,48 @@ export function App() {
 
 interface SettingsProps {
   snapshot: Snapshot | null;
+  platform: Platform;
   onToast: (text: string, bad?: boolean) => void;
   onBack: () => void;
   onImport: () => void;
 }
 
-function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
+function SettingsView({ snapshot, platform, onToast, onBack, onImport }: SettingsProps) {
   const [settings, setSettings] = useState<Settings | null>(snapshot?.settings ?? null);
   const [distro, setDistro] = useState(snapshot?.settings.podman.distro ?? 'Ubuntu');
   const [hotkeyDraft, setHotkeyDraft] = useState(snapshot?.settings.ui.hotkey ?? 'Alt+Shift+D');
   const [hotkeyRecording, setHotkeyRecording] = useState(false);
-  const onHotkeyKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (!hotkeyRecording) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.key === 'Escape') {
-      setHotkeyRecording(false);
-      return;
-    }
-    const spec = comboFromEvent(event);
-    if (!spec) return; // 只按了 Ctrl 这种，继续等主键
-    setHotkeyRecording(false);
-    api
-      .setHotkey(spec)
-      .then((next) => {
-        setSettings(next);
-        setHotkeyDraft(next.ui.hotkey);
-        setHotkeyError('');
-      })
-      .catch((error) => setHotkeyError(String(error)));
-  };
   const [hotkeyError, setHotkeyError] = useState('');
+  // macOS 的 WKWebView 不会因为鼠标点击把焦点给 <button>，只挂 onKeyDown 的话
+  // 录快捷键时按键根本到不了这里（Windows/WebView2 会聚焦，所以一直没暴露）。
+  // 改成录制期间在 window 上捕获按键，跟焦点无关。
+  useEffect(() => {
+    if (!hotkeyRecording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.key === 'Escape' || event.code === 'Escape') {
+        setHotkeyRecording(false);
+        return;
+      }
+      const spec = comboFromEvent(event);
+      if (!spec) return; // 只按了 Ctrl 这种，继续等主键
+      setHotkeyRecording(false);
+      api
+        .setHotkey(spec)
+        .then((next) => {
+          setSettings(next);
+          setHotkeyDraft(next.ui.hotkey);
+          setHotkeyError('');
+          onToast(`快捷键已更新：${platform === 'macos' ? next.ui.hotkey.replace(/\bSuper\b/g, 'Cmd') : next.ui.hotkey}`);
+        })
+        .catch((error) => setHotkeyError(String(error)));
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [hotkeyRecording, onToast, platform]);
+  // 存储用 Super（跨平台规范名），macOS 上显示成用户熟悉的 Cmd
+  const hotkeyLabel = platform === 'macos' ? hotkeyDraft.replace(/\bSuper\b/g, 'Cmd') : hotkeyDraft;
 
   useEffect(() => {
     if (snapshot) setSettings(snapshot.settings);
@@ -1278,11 +1312,15 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
           </button>
         </div>
 
-        <h4>PODMAN（WSL）</h4>
+        <h4>{platform === 'windows' ? 'PODMAN（WSL）' : 'PODMAN'}</h4>
         <label className="opt">
           <span className="k">
             启用容器面板
-            <small>通过 wsl.exe 调用 rootful podman，只读 stdout</small>
+            <small>
+              {platform === 'windows'
+                ? '通过 wsl.exe 调用 rootful podman，只读 stdout'
+                : '调用本机 podman（Podman machine），只读 stdout'}
+            </small>
           </span>
           <input
             type="checkbox"
@@ -1290,31 +1328,35 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
             onChange={(event) => void patch({ podman: { ...settings.podman, enabled: event.target.checked } })}
           />
         </label>
-        <label className="opt">
-          <span className="k">
-            WSL 发行版
-            <small>通常是 Ubuntu；留空则用默认发行版</small>
-          </span>
-          <input
-            type="text"
-            value={distro}
-            onChange={(event) => setDistro(event.target.value)}
-            onBlur={() => {
-              if (distro !== settings.podman.distro) void patch({ podman: { ...settings.podman, distro } });
-            }}
-          />
-        </label>
-        <label className="opt">
-          <span className="k">
-            以 root 身份执行
-            <small>这台机器的容器在 root podman 域里（-u root）</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={settings.podman.rootful}
-            onChange={(event) => void patch({ podman: { ...settings.podman, rootful: event.target.checked } })}
-          />
-        </label>
+        {platform === 'windows' ? (
+          <>
+            <label className="opt">
+              <span className="k">
+                WSL 发行版
+                <small>通常是 Ubuntu；留空则用默认发行版</small>
+              </span>
+              <input
+                type="text"
+                value={distro}
+                onChange={(event) => setDistro(event.target.value)}
+                onBlur={() => {
+                  if (distro !== settings.podman.distro) void patch({ podman: { ...settings.podman, distro } });
+                }}
+              />
+            </label>
+            <label className="opt">
+              <span className="k">
+                以 root 身份执行
+                <small>这台机器的容器在 root podman 域里（-u root）</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.podman.rootful}
+                onChange={(event) => void patch({ podman: { ...settings.podman, rootful: event.target.checked } })}
+              />
+            </label>
+          </>
+        ) : null}
         <label className="opt">
           <span className="k">
             显示未注册容器
@@ -1343,7 +1385,7 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
         <div className="opt">
           <span className="k">
             主题
-            <small>跟随系统会随 Windows 的深浅色切换；选「日 / 夜」就固定下来</small>
+            <small>跟随系统会随系统的深浅色切换；选「日 / 夜」就固定下来</small>
           </span>
           <div className="seg" role="group" aria-label="主题">
             {(
@@ -1375,14 +1417,14 @@ function SettingsView({ snapshot, onToast, onBack, onImport }: SettingsProps) {
           <button
             type="button"
             className={'hotkey' + (hotkeyRecording ? ' rec' : '')}
-            onClick={() => {
+            onClick={(event) => {
+              event.currentTarget.focus();
               setHotkeyRecording(true);
               setHotkeyError('');
             }}
-            onKeyDown={onHotkeyKeyDown}
             onBlur={() => setHotkeyRecording(false)}
           >
-            {hotkeyRecording ? '按下快捷键…' : hotkeyDraft || '未设置'}
+            {hotkeyRecording ? '按下快捷键…' : hotkeyLabel || '未设置'}
           </button>
         </div>
         {hotkeyError ? <div className="pathline err">{hotkeyError}</div> : null}

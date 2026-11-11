@@ -1,4 +1,7 @@
-//! 落盘：%APPDATA%\DevDeck\{config.json,runtimes.json,control.json}，全部原子写。
+//! 落盘：用户数据目录下的 DevDeck\{config.json,runtimes.json,control.json}，全部原子写。
+//! - Windows：`%APPDATA%\DevDeck`
+//! - macOS：`~/Library/Application Support/DevDeck`
+//! - Linux：`$XDG_DATA_HOME/DevDeck`（默认 `~/.local/share/DevDeck`）
 use crate::model::Settings;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -7,13 +10,33 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn user_data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
-        .unwrap_or_else(|| PathBuf::from("."));
+    let base = platform_data_dir();
     let dir = base.join("DevDeck");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+#[cfg(windows)]
+fn platform_data_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_data_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -119,6 +142,7 @@ mod tests {
         write_json(&file, &settings).unwrap();
         let back: Settings = read_json(&file).unwrap();
         assert_eq!(back.scan_depth, 3);
+        #[cfg(windows)]
         assert_eq!(back.podman.distro, "Ubuntu");
         assert!(!file.with_extension("tmp").exists());
     }
@@ -145,6 +169,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.scan_depth, 2);
         assert!(s.podman.enabled);
+        #[cfg(windows)]
         assert!(s.podman.rootful);
         assert!(s.ui.auto_start_on_launch);
         assert!(!s.ui.launch_at_login);

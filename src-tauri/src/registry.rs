@@ -8,7 +8,7 @@ use crate::proc;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
@@ -58,7 +58,7 @@ pub fn force_free_port_for(port: u16, label: &str) -> bool {
         say(format!("端口 {port} 被 pid {list} 占着，开始结束它（第 {round} 轮）"));
         for pid in &pids {
             proc::kill_tree(*pid);
-            say(format!("已结束 pid {pid}（taskkill /T /F）"));
+            say(format!("已结束 pid {pid}（{}）", kill_note()));
         }
         let start = std::time::Instant::now();
         while proc::probe_port(port) && start.elapsed() < Duration::from_millis(1500) {
@@ -77,8 +77,24 @@ pub fn force_free_port_for(port: u16, label: &str) -> bool {
     false
 }
 
+/// 结束进程树用的手法，只用来写日志（实现见 proc::kill_tree）。
+fn kill_note() -> &'static str {
+    #[cfg(windows)]
+    {
+        "taskkill /T /F"
+    }
+    #[cfg(unix)]
+    {
+        "SIGTERM → SIGKILL（整个进程组）"
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        "结束进程"
+    }
+}
+
 /// 停下服务后要不要顺手清端口：只清「自己管端口」的服务声明过的端口。
-/// `npm run dev` 会套 npm → cmd → node 好几层，taskkill /T 偶尔只带走中间层，
+/// `npm run dev` 会套 npm → node 好几层，结束进程树偶尔只带走中间层，
 /// 剩下的 vite 一直占着端口，下一次「启动」就成了「端口被占」，用户看到的就是「强启没用」。
 fn should_sweep_port(port: Option<u16>, self_managed: bool) -> Option<u16> {
     if self_managed {
@@ -369,7 +385,12 @@ impl Registry {
             }
             svc.state = c.state.clone();
             svc.status = c.status.clone();
-            svc.detail = c.detail.clone();
+            // 停着的服务没有运行态细节；把上次的「正在停止 pid …」贴回来只会误导
+            svc.detail = if matches!(c.state.as_str(), "running" | "starting" | "stopping" | "blocked") {
+                c.detail.clone()
+            } else {
+                String::new()
+            };
             if c.port.is_some() {
                 svc.port = c.port;
             }
@@ -489,11 +510,28 @@ impl Registry {
         for i in 0..self.services.len() {
             let id = self.services[i].id.clone();
             let kind = self.services[i].kind.clone();
-            if kind != "command" || self.services[i].state != "stopped" {
+            // 缓存里贴出来的「运行中」也要核对：不然重启后面板显示在跑，
+            // 实际 pid 没认领回来，点停止只会得到「本来就没在跑」。
+            let from_cache = self.services[i].from_cache;
+            if kind != "command" || (self.services[i].state != "stopped" && !from_cache) {
                 continue;
             }
             let rec = self.runtimes.get(&id);
-            let Some(rec) = rec else { continue };
+            let Some(rec) = rec else {
+                // 没有 pid 记录就没法认领；缓存里的运行态如果端口全灭，就当它停了
+                if from_cache {
+                    let ports = all_ports(&self.services[i].def);
+                    if !ports.is_empty() && !ports.iter().any(|p| proc::probe_port(*p)) {
+                        let svc = &mut self.services[i];
+                        svc.state = "stopped".into();
+                        svc.pid = None;
+                        svc.detail = String::new();
+                        svc.status = String::new();
+                        svc.from_cache = false;
+                    }
+                }
+                continue;
+            };
             let declared_port = self.services[i].def.port;
             let port_ok = match (declared_port, self.services[i].def.port_check.as_deref()) {
                 (Some(_), Some("self")) => true,
@@ -531,6 +569,7 @@ impl Registry {
                         .filter(|p| proc::probe_port(*p))
                         .map(|p| format!("端口 {p} 监听中"))
                         .unwrap_or_default();
+                    svc.from_cache = false;
                 }
                 Adoption::Blocked => {
                     let port = self.services[i].def.port.unwrap_or(0);
@@ -545,12 +584,23 @@ impl Registry {
                     } else {
                         format!("端口 {port} 被 pid {} 占着（不应答）", join_pids(&pids))
                     };
+                    svc.from_cache = false;
                     crate::applog::log(format!(
                         "{} 上次的进程不应答（端口 {}），当作端口占用处理",
                         svc.name, port
                     ));
                 }
-                Adoption::Stale => stale.push(id),
+                Adoption::Stale => {
+                    if from_cache {
+                        let svc = &mut self.services[i];
+                        svc.state = "stopped".into();
+                        svc.pid = None;
+                        svc.detail = String::new();
+                        svc.status = String::new();
+                        svc.from_cache = false;
+                    }
+                    stale.push(id);
+                }
             }
         }
         count_removed = stale.len();
@@ -988,6 +1038,7 @@ impl Registry {
                 if svc.intent_stop {
                     svc.state = "stopped".into();
                     svc.status = "已停止".into();
+                    svc.detail = String::new();
                     svc.intent_stop = false;
                     svc.pending_restart = svc.pending_restart;
                 } else {
@@ -1377,7 +1428,6 @@ impl Registry {
             .map(PathBuf::from)
             .or_else(|| self.services[idx].project_path.clone().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
-        let shell = self.services[idx].def.shell.clone().unwrap_or_else(|| "cmd".into());
         let ready_regex = self.services[idx].def.ready_regex.clone();
         // portCheck: "self" 的服务自己回收端口，DevDeck 不用端口判断就绪
         let def_port = if self.services[idx].def.port_check.as_deref() == Some("self") {
@@ -1394,20 +1444,19 @@ impl Registry {
             return ActionResult { ok: false, error: Some(msg) };
         }
 
-        let mut command = if shell == "bash" {
-            let mut c = Command::new(bash_path());
-            c.args(["-c", &cmd]);
-            c
-        } else {
-            let mut c = Command::new("cmd.exe");
-            c.args(["/d", "/s", "/c", &cmd]);
-            c
-        };
+        let shell_kind = self.services[idx].def.shell.clone().unwrap_or_default();
+        let mut command = proc::build_shell_command(&shell_kind, &cmd);
         command.current_dir(&cwd);
         command.stdin(Stdio::null());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
         command.env("FORCE_COLOR", "0").env("NO_COLOR", "1");
+        // 独立进程组：停止时 killpg 一次带走 shell → npm → vite 整棵树
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1417,6 +1466,7 @@ impl Registry {
         match command.spawn() {
             Ok(mut child) => {
                 let pid = child.id();
+                let shell = if shell_kind.is_empty() { proc::login_shell() } else { shell_kind.clone() };
                 crate::applog::log(format!(
                     "已拉起 {}：pid {pid}，shell={shell}，cwd={}，命令={cmd}",
                     self.services[idx].name,
@@ -1472,11 +1522,13 @@ impl Registry {
                     svc.state = "stopping".into();
                     svc.since = now_ms();
                     svc.detail = format!("正在停止 pid {pid}…");
-                    svc.child = None;
+                    // 不要在这里丢掉 Child：Unix 上不 wait 会留下僵尸进程，
+                    // ps 里一直有它，状态就永远停在「停止中」。交给 poll_one 的
+                    // try_wait 回收，同时把状态落到 stopped。
                 }
                 proc::kill_tree(pid);
                 let name = self.services[idx].name.clone();
-                crate::applog::log(format!("停止 {name}：pid {pid} 连同子进程一起结束（taskkill /T /F）"));
+                crate::applog::log(format!("停止 {name}：pid {pid} 连同子进程一起结束（{}）", kill_note()));
                 let sweep = should_sweep_port(
                     self.services[idx].def.port,
                     self.services[idx].def.port_check.as_deref() == Some("self"),
@@ -1524,7 +1576,9 @@ impl Registry {
                 if let Some(pid) = svc.pid {
                     proc::kill_tree(pid);
                 }
-                svc.child = None;
+                // Child 留着给 poll_one 回收（否则 Unix 上会变成僵尸），
+                // intent_stop 防止它被当成「意外退出」触发自动重启。
+                svc.intent_stop = true;
                 svc.pid = None;
                 svc.state = "stopped".into();
             }
@@ -1890,17 +1944,26 @@ fn attach_readers(
     }
 }
 
+/// `shell: "bash"` 用哪个 bash：可以用 DEVDECK_BASH 覆盖；
+/// Windows 找 Git Bash，macOS / Linux 找系统 bash（Homebrew 的 bash 更新，优先）。
 pub fn bash_path() -> String {
     if let Ok(p) = std::env::var("DEVDECK_BASH") {
         if Path::new(&p).is_file() {
             return p;
         }
     }
+    #[cfg(windows)]
     for p in [
         r"D:\Program Files\Git\bin\bash.exe",
         r"C:\Program Files\Git\bin\bash.exe",
         r"C:\Program Files (x86)\Git\bin\bash.exe",
     ] {
+        if Path::new(p).is_file() {
+            return p.to_string();
+        }
+    }
+    #[cfg(unix)]
+    for p in ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"] {
         if Path::new(p).is_file() {
             return p.to_string();
         }
@@ -2022,6 +2085,7 @@ mod tests {
 
     #[test]
     fn force_free_port_true_when_port_already_free() {
+        let _guard = proc::PORT_TEST_LOCK.lock().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -2030,6 +2094,7 @@ mod tests {
 
     #[test]
     fn start_blocks_when_port_listened_on_ipv6_and_reports_owner() {
+        let _guard = proc::PORT_TEST_LOCK.lock().unwrap();
         // 回归：vite 只绑 ::1 时，老代码 probe_port(127.0.0.1) 探不到 → 以为端口空着照常启动，
         // 然后 vite 自己 EADDRINUSE 死掉；start-force 又因为 port_owner_pids 拿不到 pid 杀不掉，
         // 用户看到的就是「强启没用」。这条测试锁住：能探到 IPv6 监听，也能报出占用者 pid。
@@ -2083,8 +2148,12 @@ mod tests {
 
     #[test]
     fn bash_path_prefers_env_override() {
-        std::env::set_var("DEVDECK_BASH", r"C:\Windows\System32\cmd.exe");
-        assert_eq!(bash_path(), r"C:\Windows\System32\cmd.exe");
+        let dir = std::env::temp_dir().join(format!("devdeck-bash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("custom-bash");
+        std::fs::write(&fake, b"").unwrap();
+        std::env::set_var("DEVDECK_BASH", &fake);
+        assert_eq!(bash_path(), fake.to_string_lossy());
         std::env::remove_var("DEVDECK_BASH");
     }
 }

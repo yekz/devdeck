@@ -117,7 +117,16 @@ pub struct PodmanSettings {
 
 impl Default for PodmanSettings {
     fn default() -> Self {
-        Self { enabled: true, distro: "Ubuntu".into(), rootful: true }
+        // Windows 的 podman 在 WSL 里，所以有发行版和 rootful 两个概念；
+        // macOS 走 podman machine，这两个字段只为配置格式统一保留。
+        #[cfg(windows)]
+        {
+            Self { enabled: true, distro: "Ubuntu".into(), rootful: true }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { enabled: true, distro: "podman-machine-default".into(), rootful: false }
+        }
     }
 }
 
@@ -176,7 +185,23 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let mut roots = Vec::new();
+        Self {
+            scan_roots: default_scan_roots(),
+            scan_depth: 2,
+            podman: PodmanSettings::default(),
+            ui: UiSettings::default(),
+            auto_start: HashMap::new(),
+            auto_restart: HashMap::new(),
+        }
+    }
+}
+
+/// 默认扫描根：Windows 看 `%USERPROFILE%\projects` 和存在的盘符；
+/// macOS / Linux 看家目录下常见的代码目录，存在才加。
+fn default_scan_roots() -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    #[cfg(windows)]
+    {
         if let Some(home) = std::env::var_os("USERPROFILE") {
             let base = std::path::PathBuf::from(home).join("projects");
             if base.is_dir() {
@@ -188,15 +213,21 @@ impl Default for Settings {
                 roots.push(cand.to_string());
             }
         }
-        Self {
-            scan_roots: roots,
-            scan_depth: 2,
-            podman: PodmanSettings::default(),
-            ui: UiSettings::default(),
-            auto_start: HashMap::new(),
-            auto_restart: HashMap::new(),
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = std::path::PathBuf::from(home);
+            for rel in ["projects", "dev", "code", "src", "workspace", "GitHub"] {
+                let base = home.join(rel);
+                let text = base.to_string_lossy().to_string();
+                if base.is_dir() && !roots.iter().any(|r| r == &text) {
+                    roots.push(text);
+                }
+            }
         }
     }
+    roots
 }
 
 /// devdeck.json 里声明的「一个入口」：脚本一次起多个服务时，每个端口一枚筹码

@@ -160,6 +160,8 @@ export interface McpInfo {
   tools: string[];
 }
 
+export type Platform = 'windows' | 'macos' | 'linux';
+
 export interface DevdeckApi {
   appLog(lines?: number): Promise<AppLogLine[]>;
   clearAppLog(): Promise<void>;
@@ -184,6 +186,8 @@ export interface DevdeckApi {
   refresh(): Promise<Snapshot>;
   /** MCP server 的接入信息（端口可能晚于首屏就绪） */
   mcpInfo(): Promise<McpInfo>;
+  /** 当前平台：设置页据此隐藏 WSL 专属项 */
+  platform(): Promise<Platform>;
   theme(): Promise<'light' | 'dark'>;
   onTheme(cb: (theme: 'light' | 'dark') => void): () => void;
   onView(cb: (payload: { view: 'panel' | 'settings'; serviceId?: string }) => void): () => void;

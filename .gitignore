@@ -1,6 +1,8 @@
 node_modules/
 dist/
 release/
+# 本机 Rust 工具链 / npm 缓存（macOS 上没有全局 cargo 时用）
+.toolchain/
 .vite/
 *.log
 *.tsbuildinfo

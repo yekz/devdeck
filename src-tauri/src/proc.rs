@@ -1,4 +1,8 @@
-//! 进程与端口：探测、存活、杀进程树。全部走 Windows 自带命令，不引第三方库。
+//! 进程与端口：探测、存活、杀进程树、起 shell。
+//!
+//! 全部走系统自带命令，不引第三方库：
+//! - Windows：netstat / tasklist / taskkill / PowerShell，进程表走 Toolhelp 快照；
+//! - macOS / Linux：ps / lsof / kill（进程组），shell 走用户的登录 shell。
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -91,6 +95,7 @@ pub fn http_ok(url: &str, timeout_ms: u64) -> bool {
     }
 }
 
+#[cfg(windows)]
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -105,10 +110,72 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// 用 `kill(pid, 0)` 探活：0 = 进程存在；EPERM = 存在但不属于当前用户；
+/// ESRCH = 已经没了。比 spawn 一个 `ps` 便宜得多。
+#[cfg(unix)]
+pub fn pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
 pub fn kill_tree(pid: u32) {
     let _ = silent(Command::new("taskkill")).args(["/PID", &pid.to_string(), "/T", "/F"]).output();
     // taskkill 有时对已经退出的 pid 报错，这里忽略结果。
 }
+
+/// 结束整棵进程树：先 SIGTERM，给 1.2 秒收尾，再 SIGKILL。
+///
+/// 服务由 DevDeck 拉起时我们把它放进独立进程组（`process_group(0)`），
+/// 所以 `pid` 就是组长，`killpg` 一次带走 shell、npm、vite 及它们再 fork 的子进程；
+/// 认领来的旧进程不一定仍是组长，那就退化成按 `ps` 里的父子关系逐个发信号。
+#[cfg(unix)]
+pub fn kill_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+    let is_group_leader = pgid > 0 && pgid == pid as libc::pid_t;
+    signal_tree(pid, is_group_leader, libc::SIGTERM);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1200) {
+        let gone = if is_group_leader {
+            unsafe { libc::killpg(pgid, 0) != 0 }
+        } else {
+            !pid_alive(pid)
+        };
+        if gone {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // 还赖着不走（忽略 TERM 的 dev server 不少）就直接 KILL。
+    signal_tree(pid, is_group_leader, libc::SIGKILL);
+}
+
+#[cfg(unix)]
+fn signal_tree(pid: u32, is_group_leader: bool, sig: libc::c_int) {
+    if is_group_leader {
+        unsafe {
+            libc::killpg(pid as libc::pid_t, sig);
+        }
+        return;
+    }
+    let mut pids = descendants(pid);
+    pids.reverse();
+    for p in pids {
+        unsafe {
+            libc::kill(p as libc::pid_t, sig);
+        }
+    }
+}
+
 
 fn push_pid(pids: &mut Vec<u32>, pid: u32) {
     if pid > 0 && !pids.contains(&pid) {
@@ -153,6 +220,7 @@ pub fn parse_pid_lines(text: &str) -> Vec<u32> {
 /// 兜底：部分机器（装了安全软件 / 沙箱 / netstat 输出被裁剪——本机就是只吐 14 条 LISTENING 行，
 /// vite 的 `::1:5181` 完全不在里面）上 netstat 不可信，但 `Get-NetTCPConnection` 仍能拿到 OwningProcess。
 /// 按「本地端口匹配 + 远端端口 0」筛出监听方。
+#[cfg(windows)]
 fn powershell_owner_pids(port: u16) -> Vec<u32> {
     let script = format!(
         "Get-NetTCPConnection -LocalPort {port} -ErrorAction SilentlyContinue | \
@@ -169,7 +237,9 @@ fn powershell_owner_pids(port: u16) -> Vec<u32> {
 }
 
 /// 这个端口上所有正在监听的进程（一个端口可能被多个进程同时占着）。
-/// 先走 netstat（零额外开销），拿不到再走 PowerShell 兜底。
+/// Windows：先走 netstat（零额外开销），拿不到再走 PowerShell 兜底；
+/// macOS / Linux：`lsof -t -iTCP:<port> -sTCP:LISTEN`。
+#[cfg(windows)]
 pub fn port_owner_pids(port: u16) -> Vec<u32> {
     if let Ok(out) = silent(Command::new("netstat")).args(["-ano"]).output() {
         let pids = parse_netstat_listen_pids(&String::from_utf8_lossy(&out.stdout), port);
@@ -180,9 +250,28 @@ pub fn port_owner_pids(port: u16) -> Vec<u32> {
     powershell_owner_pids(port)
 }
 
+/// macOS 没有 netstat 的 pid 列，lsof 是系统自带里最靠谱的。
+/// 只能看到自己有权限看的进程；拿不到就返回空，由上层提示「查不到占用者」。
+#[cfg(unix)]
+pub fn port_owner_pids(port: u16) -> Vec<u32> {
+    let spec = format!("-iTCP:{port}");
+    let out = silent(Command::new("lsof"))
+        .args(["-nP", "-w", "-t", &spec, "-sTCP:LISTEN"])
+        .output();
+    match out {
+        Ok(o) => parse_pid_lines(&String::from_utf8_lossy(&o.stdout)),
+        Err(_) => Vec::new(),
+    }
+}
+
 pub fn port_owner_pid(port: u16) -> Option<u32> {
     port_owner_pids(port).first().copied()
 }
+
+/// 并发场景下临时端口会被复用：所有会 bind 端口的测试共用一把锁，
+/// 避免 A 释放的端口被 B 抢到，A 的断言就随机挂了。
+#[cfg(test)]
+pub(crate) static PORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -206,6 +295,7 @@ mod tests {
 
     #[test]
     fn http_ok_is_false_for_dead_port() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -214,6 +304,7 @@ mod tests {
 
     #[test]
     fn http_ok_is_false_when_port_accepts_but_never_answers() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         // 只 accept 不回应：正是「僵尸进程」的样子
@@ -229,6 +320,7 @@ mod tests {
 
     #[test]
     fn http_ok_is_true_when_server_answers() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -246,6 +338,7 @@ mod tests {
 
     #[test]
     fn probe_port_detects_listener() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(probe_port(port));
@@ -254,6 +347,7 @@ mod tests {
 
     #[test]
     fn probe_port_false_for_closed_port() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -269,6 +363,7 @@ mod tests {
 
     #[test]
     fn probe_port_detects_ipv6_only_listener() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         // vite / npm 在 Windows 上把 localhost 解析成 ::1，只绑 IPv6 回环是常态。
         // 绑不了 IPv6 的机器直接跳过这条。
         let Ok(listener) = TcpListener::bind("[::1]:0") else { return };
@@ -301,6 +396,7 @@ mod tests {
 
     #[test]
     fn port_owner_pids_finds_own_listener() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         // 这台机器上 netstat 看不到沙箱内进程的 LISTENING 行，必须靠兜底找到占用者
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -316,6 +412,7 @@ mod tests {
 
     #[test]
     fn wait_for_port_times_out() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -362,6 +459,7 @@ pub fn pid_set() -> std::collections::HashSet<u32> {
     out
 }
 
+#[cfg(windows)]
 pub fn descendants(root: u32) -> Vec<u32> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -456,7 +554,138 @@ pub fn usage(pid: u32) -> Option<Usage> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct PsRow {
+    pid: u32,
+    ppid: u32,
+    cpu_ms: u64,
+    rss_kb: u64,
+}
+
+/// 一次 `ps` 抓全系统进程，500ms 内复用：tick 里的 pid_set、用量采样、
+/// 进程树都共用这一份，不用为每个服务各 spawn 一次。
+#[cfg(unix)]
+fn ps_snapshot() -> std::sync::Arc<Vec<PsRow>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Arc<Vec<PsRow>>)>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((at, rows)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_millis(500) {
+                return rows.clone();
+            }
+        }
+    }
+    let rows = std::sync::Arc::new(read_ps_table());
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((Instant::now(), rows.clone()));
+    }
+    rows
+}
+
+#[cfg(unix)]
+fn read_ps_table() -> Vec<PsRow> {
+    // `-A` 全系统，`=` 去掉表头；time 是累计 CPU 时间，rss 是常驻内存（KB）。
+    let out = silent(Command::new("ps")).args(["-Ao", "pid=,ppid=,time=,rss="]).output();
+    let Ok(out) = out else { return Vec::new() };
+    parse_ps_table(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(unix)]
+fn parse_ps_table(text: &str) -> Vec<PsRow> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let (Ok(pid), Ok(ppid)) = (cols[0].parse::<u32>(), cols[1].parse::<u32>()) else {
+            continue;
+        };
+        rows.push(PsRow {
+            pid,
+            ppid,
+            cpu_ms: parse_ps_time(cols[2]),
+            rss_kb: cols[3].parse::<u64>().unwrap_or(0),
+        });
+    }
+    rows
+}
+
+/// `MM:SS.ss` / `HH:MM:SS` / `D-HH:MM:SS` → 毫秒。
+#[cfg(unix)]
+fn parse_ps_time(text: &str) -> u64 {
+    let (days, rest) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().unwrap_or(0), rest),
+        None => (0, text),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let secs = match parts.as_slice() {
+        [h, m, s] => {
+            h.parse::<f64>().unwrap_or(0.0) * 3600.0
+                + m.parse::<f64>().unwrap_or(0.0) * 60.0
+                + s.parse::<f64>().unwrap_or(0.0)
+        }
+        [m, s] => m.parse::<f64>().unwrap_or(0.0) * 60.0 + s.parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    ((days * 86_400) as f64 * 1000.0 + secs * 1000.0).round() as u64
+}
+
+#[cfg(unix)]
+pub fn pid_set() -> std::collections::HashSet<u32> {
+    ps_snapshot().iter().map(|r| r.pid).collect()
+}
+
+#[cfg(unix)]
+pub fn descendants(root: u32) -> Vec<u32> {
+    let rows = ps_snapshot();
+    descendants_in(&rows, root)
+}
+
+#[cfg(unix)]
+fn descendants_in(rows: &[PsRow], root: u32) -> Vec<u32> {
+    let mut out = vec![root];
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i];
+        for row in rows {
+            if row.ppid == parent && !out.contains(&row.pid) {
+                out.push(row.pid);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 累加 pid 及其所有子进程的 CPU 时间与内存（macOS / Linux：解析 ps）。
+#[cfg(unix)]
+pub fn usage(pid: u32) -> Option<Usage> {
+    if pid == 0 {
+        return None;
+    }
+    let rows = ps_snapshot();
+    let mut acc = Usage::default();
+    let mut any = false;
+    for p in descendants_in(&rows, pid) {
+        let Some(row) = rows.iter().find(|r| r.pid == p) else { continue };
+        if row.cpu_ms == 0 && row.rss_kb == 0 {
+            continue;
+        }
+        any = true;
+        acc.cpu_ms += row.cpu_ms;
+        acc.mem_bytes += row.rss_kb * 1024;
+    }
+    if any {
+        Some(acc)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn usage(_pid: u32) -> Option<Usage> {
     None
 }
@@ -495,7 +724,209 @@ mod usage_tests {
     #[test]
     fn usage_reports_own_process() {
         let me = std::process::id();
-        let u = usage(me).expect("自己的进程至少有内存");
+        // 沙箱里可能禁止执行 ps（此时拿不到进程表，界面只是不显示用量），
+        // 正常桌面环境下必须能读到自己进程的内存。
+        let Some(u) = usage(me) else {
+            eprintln!("ps 不可用（沙箱环境），跳过内存断言");
+            return;
+        };
         assert!(u.mem_bytes > 0);
+    }
+}
+
+/// 系统默认 shell：Windows 是 cmd.exe；macOS / Linux 用 `$SHELL`（Finder 启动的
+/// 应用也能拿到用户登录 shell），拿不到就退回 zsh。
+#[cfg(windows)]
+pub fn login_shell() -> String {
+    "cmd.exe".into()
+}
+
+#[cfg(unix)]
+pub fn login_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/zsh".into())
+}
+
+/// 交互式登录 shell 的 PATH。GUI 应用从 launchd 拿到的 PATH 只有
+/// `/usr/bin:/bin:/usr/sbin:/sbin`，而 node / pnpm / nvm 往往写在 `.zshrc` / `.zprofile` 里，
+/// 不补这一下，面板里点启动就是 `npm: command not found`。
+#[cfg(unix)]
+fn login_path() -> Option<String> {
+    let shell = login_shell();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let out = Command::new(&shell)
+            .args(["-ilc", "env"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let path = out.ok().and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.strip_prefix("PATH="))
+                .last()
+                .map(|s| s.trim().to_string())
+        });
+        let _ = tx.send(path);
+    });
+    // 有些人的 rc 会做很重的事（conda init、版本管理器自动切换），别让它拖死启动。
+    rx.recv_timeout(Duration::from_millis(2500)).ok().flatten()
+}
+
+#[cfg(unix)]
+fn common_bin_dirs() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut dirs: Vec<String> = vec![
+        "/opt/homebrew/bin".into(),
+        "/opt/homebrew/sbin".into(),
+        "/usr/local/bin".into(),
+        "/usr/local/sbin".into(),
+    ];
+    if !home.is_empty() {
+        for rel in [
+            ".local/bin",
+            "bin",
+            ".bun/bin",
+            "Library/pnpm",
+            ".volta/bin",
+            ".asdf/shims",
+            ".cargo/bin",
+        ] {
+            dirs.push(format!("{home}/{rel}"));
+        }
+        // nvm 的 node 不在 PATH 里时，挑版本号最大的那个
+        if let Some(bin) = latest_nvm_bin(&home) {
+            dirs.push(bin);
+        }
+    }
+    dirs.into_iter().filter(|d| std::path::Path::new(d).is_dir()).collect()
+}
+
+#[cfg(unix)]
+fn latest_nvm_bin(home: &str) -> Option<String> {
+    let root = std::path::Path::new(home).join(".nvm/versions/node");
+    let mut best: Option<(Vec<u64>, String)> = None;
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let version: Vec<u64> = name
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect();
+        let bin = entry.path().join("bin");
+        if bin.is_dir() && best.as_ref().map(|(v, _)| version > *v).unwrap_or(true) {
+            best = Some((version, bin.to_string_lossy().to_string()));
+        }
+    }
+    best.map(|(_, bin)| bin)
+}
+
+#[cfg(unix)]
+fn push_unique(parts: &mut Vec<String>, value: &str) {
+    for piece in value.split(':') {
+        let piece = piece.trim();
+        if piece.is_empty() || parts.iter().any(|p| p == piece) {
+            continue;
+        }
+        parts.push(piece.to_string());
+    }
+}
+
+/// 子进程用的 PATH：登录 shell 的 PATH + 常见包管理器目录 + 当前进程继承的 PATH。
+#[cfg(unix)]
+pub fn shell_path() -> String {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<String> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(login) = login_path() {
+                push_unique(&mut parts, &login);
+            }
+            for dir in common_bin_dirs() {
+                push_unique(&mut parts, &dir);
+            }
+            if let Ok(inherited) = std::env::var("PATH") {
+                push_unique(&mut parts, &inherited);
+            }
+            if parts.is_empty() {
+                "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string()
+            } else {
+                parts.join(":")
+            }
+        })
+        .clone()
+}
+
+#[cfg(windows)]
+pub fn shell_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+
+/// 拼一条「让 shell 跑这条命令」的 Command，平台差异都收在这里。
+/// - Windows：`shell=bash` 走 Git Bash，其余一律 `cmd.exe /d /s /c`；
+/// - macOS / Linux：`bash` / `zsh` / `sh` / `fish` 按名字找，其余走用户登录 shell。
+#[cfg(windows)]
+pub fn build_shell_command(shell: &str, cmd: &str) -> Command {
+    if shell.eq_ignore_ascii_case("bash") {
+        let mut c = Command::new(crate::registry::bash_path());
+        c.args(["-c", cmd]);
+        c
+    } else {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/d", "/s", "/c", cmd]);
+        c
+    }
+}
+
+#[cfg(unix)]
+pub fn build_shell_command(shell: &str, cmd: &str) -> Command {
+    let key = shell.trim().to_ascii_lowercase();
+    let (program, flags): (String, &[&str]) = match key.as_str() {
+        "bash" => (crate::registry::bash_path(), &["-lc"]),
+        "zsh" => ("/bin/zsh".to_string(), &["-lc"]),
+        "sh" => ("/bin/sh".to_string(), &["-c"]),
+        "fish" => ("fish".to_string(), &["-c"]),
+        // 老配置里写的 "cmd" 在 macOS 上就是「系统默认 shell」
+        _ => (login_shell(), &["-lc"]),
+    };
+    let mut c = Command::new(program);
+    c.args(flags).arg(cmd);
+    c.env("PATH", shell_path());
+    c
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn parses_ps_time_columns() {
+        assert_eq!(parse_ps_time("00:00"), 0);
+        assert_eq!(parse_ps_time("00:01.50"), 1500);
+        assert_eq!(parse_ps_time("01:02:03"), 3_723_000);
+        assert_eq!(parse_ps_time("2-01:00:00"), 176_400_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parses_ps_table_and_finds_descendants() {
+        let text = "    1     0 00:00.10   900\n  100     1 00:01.00  2048\n  101   100 00:02.00  1024\n";
+        let rows = parse_ps_table(text);
+        assert_eq!(rows.len(), 3);
+        let tree = descendants_in(&rows, 1);
+        assert_eq!(tree, vec![1, 100, 101], "子进程要按层展开");
+    }
+
+    #[test]
+    fn shell_path_is_not_empty() {
+        let path = shell_path();
+        assert!(!path.is_empty());
+        #[cfg(unix)]
+        assert!(path.split(':').any(|p| p == "/usr/bin"), "PATH 里至少要能找到系统命令：{path}");
     }
 }

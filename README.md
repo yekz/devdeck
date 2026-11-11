@@ -1,14 +1,19 @@
 # DevDeck
 
-Windows 右下角托盘常驻的开发服务面板：一个图标，点开就能看见 Podman 容器、MySQL、各个项目的 `npm run dev` / `bash scripts/dev.sh`，随手启停、看日志。每个项目在自己仓库里放一个 `devdeck.json` 就把常用脚本注册进来。
+常驻托盘的开发服务面板：一个图标，点开就能看见 Podman 容器、MySQL、各个项目的 `npm run dev` / `bash scripts/dev.sh`，随手启停、看日志。每个项目在自己仓库里放一个 `devdeck.json` 就把常用脚本注册进来。
 
-外壳是 **Tauri 2 + Rust**（用系统自带的 WebView2 渲染），界面是 React 19 + Vite。前端在 `src/renderer/`，后端全在 Rust：扫描、状态机、进程树管理、Podman 走 WSL、日志缓冲、控制 API。
+- **Windows**：任务栏右下角的托盘图标；
+- **macOS**：菜单栏图标，不占 Dock、不进 Cmd-Tab。
 
-面板是一扇普通桌面窗口：无边框、拖标题条移动、拉边角缩放，最小 720×480（宽低于 820 时选中服务会自动加宽到 860），默认 880×640；位置和大小记在 `window.json` 里，下次开在原处。明暗跟随 Windows。
+外壳是 **Tauri 2 + Rust**（Windows 用系统自带的 WebView2，macOS 用 WKWebView），界面是 React 19 + Vite。前端在 `src/renderer/`，后端全在 Rust：扫描、状态机、进程树管理、Podman（Windows 走 WSL，macOS 走 Podman machine）、日志缓冲、控制 API。
+
+面板是一扇普通桌面窗口：无边框、拖标题条移动、拉边角缩放，最小 720×480（宽低于 820 时选中服务会自动加宽到 860），默认 880×640；位置和大小记在 `window.json` 里，下次开在原处。明暗跟随系统。macOS 上面板默认贴在菜单栏图标下方，多显示器时按所在屏幕的坐标摆。
 
 ![面板](docs/screenshot-panel.png)
 
 ## 安装 / 运行
+
+### Windows
 
 **正式版（1.0.0）**：`DevDeck_1.0.0_x64-setup.exe`，双击安装（中文向导，装到 `%LOCALAPPDATA%\DevDeck\`，不需要管理员），装完自动出现在托盘，也可以从开始菜单「DevDeck」启动。卸载走 `uninstall.exe` 或「应用和功能」。
 
@@ -18,22 +23,38 @@ Windows 右下角托盘常驻的开发服务面板：一个图标，点开就能
 
 设置里可以勾「开机自启」；窗口大小、位置、折叠状态、快捷键都记在 `%APPDATA%\DevDeck\`。
 
-**从源码跑**：需要 Rust stable-msvc、VS 2022 BuildTools 的 C++ 工具链、WebView2（Win11 自带）、Node 20+。
+### macOS
+
+`npm run build` 产出 `src-tauri/target/release/bundle/dmg/DevDeck_1.0.0_aarch64.dmg`（Intel 机器是 `x64`）。打开 dmg，把 `DevDeck.app` 拖进「应用程序」。
+
+没有开发者签名，第一次打开会被 Gatekeeper 拦一下：到「系统设置 → 隐私与安全性」点「仍要打开」，或者右键 App → 打开。
+
+装完的位置：
+- App：`/Applications/DevDeck.app`（可执行文件 `Contents/MacOS/devdeck`）
+- MCP server：`Contents/Resources/resources/mcp/server.cjs`
+
+面板不占 Dock：图标常驻菜单栏，左键开合，右键出菜单。退出走托盘菜单「退出 DevDeck」（Accessory 应用没有 Cmd+Q）。数据在 `~/Library/Application Support/DevDeck/`。
+
+### 从源码跑（Windows / macOS 通用）
+
+需要 Node 20+、Rust stable、系统 WebView（Win11 自带 WebView2；macOS 自带 WKWebView）。Windows 还要 VS 2022 BuildTools 的 C++ 工具链；macOS 装 Xcode Command Line Tools（`xcode-select --install`）。
 
 ```bash
 npm install
 npm run dev        # tauri dev：beforeDevCommand 自动起 vite(:5273)，再编 Rust
-npm run build      # tauri build，出 NSIS 安装包
+npm run build      # 出安装包：Windows → NSIS，macOS → .app + .dmg
 npm run typecheck  # 前端 TS 类型检查
 npm test           # = cargo test --manifest-path src-tauri/Cargo.toml，跑 Rust 单测
 npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 ```
 
-安装包落在 `src-tauri\target\release\bundle\nsis\`。
+产物：
+- Windows：`src-tauri\target\release\bundle\nsis\`
+- macOS：`src-tauri/target/release/bundle/macos/` 与 `bundle/dmg/`
 
 ## 面板怎么用
 
-托盘图标**左键**开合面板，**右键**是菜单：打开面板 / 刷新项目 / 设置 / 退出 DevDeck。窗口抬头右侧的 `✕` 只是收起（等同 `Esc`），进程还在托盘里。
+托盘图标（Windows 右下角 / macOS 菜单栏）**左键**开合面板，**右键**是菜单：打开面板 / 刷新项目 / 设置 / 退出 DevDeck。窗口抬头右侧的 `✕` 只是收起（等同 `Esc`），进程还在托盘里。
 
 界面是左右两栏：左栏固定 424px 的服务列表，右边是日志栏。日志栏有两个页签：**服务输出**（选中服务的 stdout/stderr，跟着最新一行滚）和 **DevDeck 日志**（DevDeck 自己干了什么：扫描结果、启动/停止的 pid 与命令、就绪与超时、异常退出与自动重启、端口冲突、podman 报错、控制 API 请求、快捷键注册结果；带毫秒时间戳，可一键清空）。没选中服务时默认停在 DevDeck 日志。行内依次是名字（有 URL 的挂一条可点的链接）、端口和 CPU/内存、`自`（启动 DevDeck 时自动拉起）、`重`（挂掉自动重启）、启停按钮；列表底部有图例「自 自启 · 重 自愈」。双击行：有 URL 就在浏览器打开，否则在资源管理器里定位项目。
 
@@ -54,7 +75,7 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 | `J` | 在「服务输出」和「DevDeck 日志」之间切换 |
 | `/` | 跳到搜索框 |
 | `Esc` | 逐层退：设置 → 面板 → 清搜索词 → 取消选中 → 收起窗口 |
-| `Alt+Shift+D` | 全局开合面板（设置 → 全局快捷键：点一下方框，直接按下想要的组合键；`Esc` 取消，只按修饰键不算） |
+| `Alt+Shift+D` | 全局开合面板（macOS 上 Alt 就是 Option；设置 → 全局快捷键：点一下方框，直接按下想要的组合键；`Esc` 取消，只按修饰键不算） |
 
 ## 定时探活
 
@@ -120,9 +141,9 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 | `id` | `[A-Za-z0-9_-]`，最长 40，同一文件内唯一 |
 | `type` | `command` / `podman` / `port` / `service` / `batch` |
 | `name` | 显示名，缺省用 `id` |
-| `cmd` | `type=command` 必填；`shell=cmd` 时走 `cmd.exe /d /s /c`，`bash` 时走 Git Bash `-c` |
+| `cmd` | `type=command` 必填；默认走系统 shell（Windows `cmd.exe /d /s /c`，macOS 登录 shell `$SHELL -lc`），`shell=bash` 时走 bash |
 | `cwd` | 工作目录，相对项目根 |
-| `shell` | `cmd`（默认）或 `bash`（跑 `.sh` 用） |
+| `shell` | 不写 = 系统默认；`bash` 跑 `.sh`；macOS 还认 `zsh` / `sh` / `fish` |
 | `port` | 就绪判定与展示；端口被占时进 `blocked` |
 | `url` | 双击行 / 点链接打开的地址 |
 | `readyRegex` | 没有端口时，用日志正则判就绪，如 `"Listening on"` |
@@ -153,11 +174,12 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 
 不想让 DevDeck 动别人的进程，就给 `portCheck: "self"`；反过来，端口必须独占、又想让 DevDeck 帮着清场的，留默认值。
 
-## Podman（WSL rootful）
+## Podman（Windows：WSL rootful / macOS：Podman machine）
 
-容器在 WSL 里也一样管：DevDeck 调 `wsl.exe -d <发行版> -u root -e podman ...`，**只解析 stdout**（`wsl.exe` 会往 stderr 写 `Failed to translate` 之类的噪音，混进来会污染 JSON）。
+- **Windows**：容器在 WSL 里也一样管，DevDeck 调 `wsl.exe -d <发行版> -u root -e podman ...`，**只解析 stdout**（`wsl.exe` 会往 stderr 写 `Failed to translate` 之类的噪音，混进来会污染 JSON）。
+- **macOS**：直接调用本机 `podman` CLI（`podman ps` / `start` / `stop` / `logs` / `stats`），PATH 自动补上 Homebrew。没装 podman 或虚拟机没起来时会显示「podman 不可用」，先跑一次 `podman machine start` 即可。
 
-- 设置里可改 WSL 发行版、是否 rootful、是否启用 Podman、是否显示未注册的容器。
+- 设置里可改 WSL 发行版、是否 rootful（这两项只在 Windows 显示）、是否启用 Podman、是否显示未注册的容器。
 - 容器是「哪台机器都能用」的东西，所以**所有容器类服务都归最上面的「全局」分组**，不管写在哪个项目的 `devdeck.json` 里。没声明过的容器也进「全局」，标「未注册」，一样能启停。
 - 轮询节奏：面板可见时 5 秒一次，收起后 30 秒一次；单并发、5 秒超时；连续失败 2 次退避 120 秒，并在面板顶部挂一条 `PODMAN` banner。
 
@@ -169,10 +191,13 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 
 ## MCP 接入
 
-DevDeck 运行时开一个只监听 `127.0.0.1` 的控制 API（随机端口 + token，落在 `%APPDATA%\DevDeck\control.json`），安装包里带一个 stdio MCP server：`resources\mcp\server.cjs`。
+DevDeck 运行时开一个只监听 `127.0.0.1` 的控制 API（随机端口 + token，落在 `%APPDATA%\DevDeck\control.json`，macOS 在 `~/Library/Application Support/DevDeck/control.json`），安装包里带一个 stdio MCP server：Windows `resources\mcp\server.cjs`，macOS `DevDeck.app/Contents/Resources/resources/mcp/server.cjs`。
 
 ```bash
+# Windows
 claude mcp add devdeck -- node "%LOCALAPPDATA%\Programs\DevDeck\resources\mcp\server.cjs"
+# macOS
+claude mcp add devdeck -- node "/Applications/DevDeck.app/Contents/Resources/resources/mcp/server.cjs"
 ```
 
 通用 JSON 配置（Cursor / Codex / 别的客户端）：
@@ -220,7 +245,7 @@ token 走请求头 `x-devdeck-token`（也接受 `?token=`），路由：
 
 ## 数据落在哪
 
-都在 `%APPDATA%\DevDeck`，全部原子写（写 `.tmp` 再 rename）。
+Windows 在 `%APPDATA%\DevDeck`，macOS 在 `~/Library/Application Support/DevDeck`，全部原子写（写 `.tmp` 再 rename）。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -231,7 +256,8 @@ token 走请求头 `x-devdeck-token`（也接受 `?token=`），路由：
 
 ## 开发备忘
 
-- **Rust 不在 PATH 里**：`C:\Users\Administrator\.cargo\bin` 没进 PATH，而且链接需要 MSVC 环境。用 `scripts\cargo-check.bat <cargo 参数>`（会先 `call vcvars64.bat`），或 `scripts\tauri.bat build`（把 `.cargo\bin` 塞进 PATH 再 `npx tauri`）。直接 `npm run dev` / `npm run build` 走的是 `npx tauri`，报找不到 cargo 时就用 `tauri.bat`。
+- **Windows：Rust 不在 PATH 里**：`C:\Users\Administrator\.cargo\bin` 没进 PATH，而且链接需要 MSVC 环境。用 `scripts\cargo-check.bat <cargo 参数>`（会先 `call vcvars64.bat`），或 `scripts\tauri.bat build`（把 `.cargo\bin` 塞进 PATH 再 `npx tauri`）。直接 `npm run dev` / `npm run build` 走的是 `npx tauri`，报找不到 cargo 时就用 `tauri.bat`。
+- **macOS**：用 [rustup](https://rustup.rs) 装 stable 工具链（默认在 `~/.cargo/bin`），确保 `cargo --version` 能跑；`npm run build` 会依次做 MCP 打包 → Vite → Rust release → ad-hoc 签名 → dmg。
 - **devUrl 是 `http://localhost:5273`**（`vite.config.ts` 里 `strictPort`）。debug 构建会去连这个地址，所以要脱机验证，得 `tauri build --debug --no-bundle`，那样才会把 `dist/renderer` 打进二进制。
 - **历史迁移**：外壳原本是 Electron，已整体迁到 Tauri 2 并删掉 Electron 代码（旧版安装包的主进程在部分机器上起来就静默退出，只有 `--single-process` 能跑，这是迁移的直接原因）。
 - MCP server 是独立的 Node 进程（`src/mcp/server.ts` → `dist/mcp/server.cjs` → 复制到 `src-tauri/resources/mcp/server.cjs`），由 `scripts/build-mcp.mjs` 完成打包与复制。GUI 退出后它会因为 `control.json` 失效而报错，这是预期行为。
@@ -248,12 +274,14 @@ src-tauri/
     control.rs    127.0.0.1 控制 API（token + /v1/*，给 MCP 用）
     podman.rs     WSL 里的 podman CLI 封装（只读 stdout）
     importer.rs   「新增项目」自动识别 npm scripts / scripts/*.sh / *.py
-    proc.rs       端口探测、pid 存活、进程树杀、CPU/内存采样
+    proc.rs       端口探测、pid 存活、进程树杀、CPU/内存采样、登录 shell/PATH（Windows / macOS 两套实现）
     logs.rs       ANSI 清理 + 环形日志缓冲（500 行）
-    config.rs     %APPDATA%\DevDeck 下的 config/runtimes 读写
+    config.rs     用户数据目录下的 config/runtimes 读写（%APPDATA% / Application Support）
     model.rs      与前端共享的数据结构（camelCase）
   Cargo.toml
   tauri.conf.json
+  tauri.macos.conf.json   macOS 打包配置（.app + .dmg、icns、最低系统版本）
+  icons/                  应用图标、托盘图标、macOS 模板图标与 icon.icns
 src/
   renderer/   React 面板（明暗双主题、右侧日志、设置页）
   shared/     前端类型
@@ -262,5 +290,15 @@ scripts/      build-mcp.mjs / icons.mjs / cargo-check.bat / tauri.bat
 examples/demo 示例项目（devdeck.json + 两个长跑脚本）
 docs/         截图与设计文档
 ```
+
+## macOS 适配要点
+
+- **托盘**：菜单栏 App 用 `ActivationPolicy::Accessory` 隐藏 Dock 图标；托盘用 18pt 模板图（alpha 形状），系统按明暗自动反色，出错时换成「!」模板图。
+- **起服务**：macOS 的 GUI 进程 PATH 很短，`npm` / `pnpm` 往往只在 `.zshrc` 里。启动服务前会跑一次 `$SHELL -ilc env` 拿登录 PATH，再补 Homebrew、nvm、pnpm、volta 等常见目录。
+- **停服务**：服务放进独立进程组（`process_group(0)`），先 SIGTERM 给 1.2s，再 SIGKILL 整个进程组，`npm → node → vite` 不会漏。
+- **进程/端口**：进程表走 `ps -Ao pid=,ppid=,time=,rss=`（500ms 缓存，一次 tick 只抓一次），端口占用走 `lsof -t -iTCP:<port> -sTCP:LISTEN`，探活用 `kill(pid, 0)`。
+- **窗口**：贴菜单栏图标下方弹出；多显示器按屏幕原点（可能为负）夹边界；首次显示后记住位置。
+- **Podman**：走本机 `podman` CLI / Podman machine，设置页自动隐藏 WSL 专属项。
+- **快捷键**：录制时不依赖按钮焦点（WKWebView 点按钮不会聚焦），在 window 捕获按键；组合内部存 `Super`，macOS 设置页显示成 `Cmd`。
 
 仓库：`git@gitee.com:yechonghuo/chonghuo_deck.git`

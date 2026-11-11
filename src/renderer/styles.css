@@ -6,9 +6,9 @@
 }
 
 :root {
-  --sans: "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Source Han Sans SC",
+  --sans: "SF Pro Text", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
     "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-  --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  --mono: 'JetBrains Mono', "SF Mono", Menlo, Consolas, 'Courier New', monospace;
 }
 
 html,

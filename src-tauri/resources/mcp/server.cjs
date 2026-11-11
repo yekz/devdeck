@@ -32,6 +32,13 @@ var SERVER_INFO = { name: "devdeck", version: "0.1.0" };
 var PROTOCOL_FALLBACK = "2024-11-05";
 function controlFile() {
   if (process.env.DEVDECK_CONTROL) return process.env.DEVDECK_CONTROL;
+  if (process.platform === "darwin") {
+    return import_node_path.default.join(import_node_os.default.homedir(), "Library", "Application Support", "DevDeck", "control.json");
+  }
+  if (process.platform !== "win32") {
+    const base2 = process.env.XDG_DATA_HOME || import_node_path.default.join(import_node_os.default.homedir(), ".local", "share");
+    return import_node_path.default.join(base2, "DevDeck", "control.json");
+  }
   const base = process.env.APPDATA || import_node_path.default.join(import_node_os.default.homedir(), "AppData", "Roaming");
   return import_node_path.default.join(base, "DevDeck", "control.json");
 }
@@ -57,6 +64,12 @@ async function healthy(info) {
 function candidateExes() {
   const list = [];
   if (process.env.DEVDECK_EXE) list.push(process.env.DEVDECK_EXE);
+  if (process.platform === "darwin") {
+    for (const base of ["/Applications", import_node_path.default.join(import_node_os.default.homedir(), "Applications")]) {
+      list.push(import_node_path.default.join(base, "DevDeck.app", "Contents", "MacOS", "devdeck"));
+    }
+    return list;
+  }
   if (/DevDeck\.exe$/i.test(process.execPath)) list.push(process.execPath);
   const local = process.env.LOCALAPPDATA;
   if (local) {

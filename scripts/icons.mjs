@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = path.join(ROOT, 'dist', 'assets');
 const BUILD = path.join(ROOT, 'build');
+const TAURI_ICONS = path.join(ROOT, 'src-tauri', 'icons');
 
 const RED = [196, 33, 26];
 const RED_ALERT = [232, 64, 47];
@@ -76,6 +77,52 @@ function renderRgba(size, variant) {
   return buffer;
 }
 
+/** macOS 菜单栏模板图：只用 alpha 定义形状，颜色由系统按明暗渲染。
+ *  托盘图标在 macOS 上会被缩到 18pt 高，所以给 64px 让 Retina 也够清楚。 */
+function templatePixelAt(x, y, alert) {
+  const inOuter = x >= 2 && x < 30 && y >= 2 && y < 30;
+  if (!inOuter) return false;
+  // 圆角：切掉四角最外面的 2×2
+  const nearCorner = (x < 5 || x >= 27) && (y < 5 || y >= 27);
+  if (nearCorner && (x < 4 || x >= 28) && (y < 4 || y >= 28)) return false;
+  // 2px 边框
+  if (x < 4 || x >= 28 || y < 4 || y >= 28) return true;
+  const marks = alert
+    ? [
+        [14, 8, 18, 18],
+        [14, 22, 18, 25],
+      ]
+    : [
+        [9, 9, 23, 12],
+        [9, 15, 23, 18],
+        [9, 21, 23, 24],
+      ];
+  return marks.some(([x0, y0, x1, y1]) => x >= x0 && x < x1 && y >= y0 && y < y1);
+}
+
+function renderTemplateRgba(size, alert) {
+  const buffer = Buffer.alloc(size * size * 4);
+  for (let py = 0; py < size; py += 1) {
+    for (let px = 0; px < size; px += 1) {
+      let hits = 0;
+      for (let sy = 0; sy < 3; sy += 1) {
+        for (let sx = 0; sx < 3; sx += 1) {
+          const gx = Math.floor(((px + (sx + 0.5) / 3) / size) * GRID);
+          const gy = Math.floor(((py + (sy + 0.5) / 3) / size) * GRID);
+          if (templatePixelAt(gx, gy, alert)) hits += 1;
+        }
+      }
+      const idx = (py * size + px) * 4;
+      const alpha = Math.round((hits / 9) * 255);
+      buffer[idx] = 0;
+      buffer[idx + 1] = 0;
+      buffer[idx + 2] = 0;
+      buffer[idx + 3] = alpha;
+    }
+  }
+  return buffer;
+}
+
 const CRC_TABLE = (() => {
   const table = new Int32Array(256);
   for (let n = 0; n < 256; n += 1) {
@@ -101,8 +148,8 @@ function chunk(type, data) {
   return Buffer.concat([length, typeBuf, data, crc]);
 }
 
-function encodePng(size, variant) {
-  const rgba = renderRgba(size, variant);
+function encodePng(size, variant, template = false) {
+  const rgba = template ? renderTemplateRgba(size, variant === 'alert') : renderRgba(size, variant);
   const raw = Buffer.alloc((size * 4 + 1) * size);
   for (let y = 0; y < size; y += 1) {
     raw[y * (size * 4 + 1)] = 0;
@@ -149,9 +196,35 @@ function encodeIco(entries) {
   return Buffer.concat([header, dir, ...blobs]);
 }
 
+/** ICNS：macOS 应用图标。现代 macOS 接受 PNG 负载，一个块一个尺寸。 */
+function encodeIcns() {
+  const types = [
+    [16, 'icp4'],
+    [32, 'icp5'],
+    [64, 'icp6'],
+    [128, 'ic07'],
+    [256, 'ic08'],
+    [512, 'ic09'],
+    [1024, 'ic10'],
+  ];
+  const blocks = types.map(([size, type]) => {
+    const png = encodePng(size, 'normal');
+    const head = Buffer.alloc(8);
+    head.write(type, 0, 4, 'ascii');
+    head.writeUInt32BE(png.length + 8, 4);
+    return Buffer.concat([head, png]);
+  });
+  const body = Buffer.concat(blocks);
+  const head = Buffer.alloc(8);
+  head.write('icns', 0, 4, 'ascii');
+  head.writeUInt32BE(body.length + 8, 4);
+  return Buffer.concat([head, body]);
+}
+
 export function buildIcons() {
   fs.mkdirSync(ASSETS, { recursive: true });
   fs.mkdirSync(BUILD, { recursive: true });
+  fs.mkdirSync(TAURI_ICONS, { recursive: true });
 
   const normal = encodePng(32, 'normal');
   const alert = encodePng(32, 'alert');
@@ -163,7 +236,19 @@ export function buildIcons() {
   const ico = encodeIco(sizes.map((size) => ({ size, blob: encodePng(size, 'normal') })));
   fs.writeFileSync(path.join(BUILD, 'icon.ico'), ico);
   fs.writeFileSync(path.join(BUILD, 'icon.png'), encodePng(256, 'normal'));
-  return { assets: ASSETS, build: BUILD };
+
+  // Tauri 打包直接读 src-tauri/icons，这里一并写好，避免两套图标各自漂移。
+  fs.writeFileSync(path.join(TAURI_ICONS, 'icon.ico'), ico);
+  fs.writeFileSync(path.join(TAURI_ICONS, 'icon.png'), encodePng(256, 'normal'));
+  fs.writeFileSync(path.join(TAURI_ICONS, '32x32.png'), encodePng(32, 'normal'));
+  fs.writeFileSync(path.join(TAURI_ICONS, '128x128.png'), encodePng(128, 'normal'));
+  fs.writeFileSync(path.join(TAURI_ICONS, 'tray.png'), normal);
+  fs.writeFileSync(path.join(TAURI_ICONS, 'tray-alert.png'), alert);
+  fs.writeFileSync(path.join(TAURI_ICONS, 'tray-template.png'), encodePng(64, 'normal', true));
+  fs.writeFileSync(path.join(TAURI_ICONS, 'tray-alert-template.png'), encodePng(64, 'alert', true));
+  fs.writeFileSync(path.join(TAURI_ICONS, 'icon.icns'), encodeIcns());
+
+  return { assets: ASSETS, build: BUILD, tauri: TAURI_ICONS };
 }
 
 if (process.argv[1] && process.argv[1].endsWith('icons.mjs')) {
