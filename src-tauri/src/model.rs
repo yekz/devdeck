@@ -129,7 +129,13 @@ impl Default for PodmanSettings {
         {
             Self { enabled: true, distro: "Ubuntu".into(), rootful: true }
         }
-        #[cfg(not(windows))]
+        // macOS 上 podman 要先装二进制、再起一台 podman machine，属于可选功能：
+        // 默认关掉，免得没装的人一打开面板就顶着一条红色「找不到 podman」。
+        #[cfg(target_os = "macos")]
+        {
+            Self { enabled: false, distro: "podman-machine-default".into(), rootful: false }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Self { enabled: true, distro: "podman-machine-default".into(), rootful: false }
         }

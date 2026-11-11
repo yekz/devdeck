@@ -177,7 +177,7 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 ## Podman（Windows：WSL rootful / macOS：Podman machine）
 
 - **Windows**：容器在 WSL 里也一样管，DevDeck 调 `wsl.exe -d <发行版> -u root -e podman ...`，**只解析 stdout**（`wsl.exe` 会往 stderr 写 `Failed to translate` 之类的噪音，混进来会污染 JSON）。
-- **macOS**：直接调用本机 `podman` CLI（`podman ps` / `start` / `stop` / `logs` / `stats`），PATH 自动补上 Homebrew。没装 podman 或虚拟机没起来时会显示「podman 不可用」，先跑一次 `podman machine start` 即可。
+- **macOS**：直接调用本机 `podman` CLI（`podman ps` / `start` / `stop` / `logs` / `stats`），PATH 自动补上 Homebrew。Podman 面板在 macOS 上**默认关闭**（它要先装二进制、再起一台虚拟机，不是人人都要）；设置 →「启用容器面板」打勾后，没装 podman 或虚拟机没起来才会提示「podman 不可用」，先跑一次 `podman machine start` 即可。
 
 - 设置里可改 WSL 发行版、是否 rootful（这两项只在 Windows 显示）、是否启用 Podman、是否显示未注册的容器。
 - 容器是「哪台机器都能用」的东西，所以**所有容器类服务都归最上面的「全局」分组**，不管写在哪个项目的 `devdeck.json` 里。没声明过的容器也进「全局」，标「未注册」，一样能启停。

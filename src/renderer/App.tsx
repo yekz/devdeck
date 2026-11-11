@@ -1261,7 +1261,7 @@ export function App() {
             </div>
           ) : null}
 
-          {snapshot && !snapshot.podman.available ? (
+          {snapshot && snapshot.settings.podman.enabled && !snapshot.podman.available ? (
             <div className="banner">
               <b>PODMAN</b>
               {snapshot.podman.error ||
