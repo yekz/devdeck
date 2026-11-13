@@ -495,7 +495,7 @@ export default function CleanupView() {
           for (const group of item.groups) acc.bytes += group.bytes ?? 0;
           return acc;
         },
-        { reclaim: 0, files: 0, dirs: 0, bytes: 0, confirm: 0 },
+        { reclaim: 0, files: 0, dirs: 0, bytes: 0, confirm: 0, removed: result.totals.removed ?? 0 },
       );
       return {
         ...prev,
@@ -829,10 +829,15 @@ export default function CleanupView() {
                   const missing = harness.status === 'missing';
                   const confirmBytes = confirmStats.byHarness.get(harness.id) ?? 0;
                   // 一行一条：第二行只留状态（未安装 / 无可清理 / 需确认），不再摊检测路径
+                  // 区分「确实空」和「装了、扫到数据但都在保留期内」——后者不是没装，
+                  // 只是没东西可清，旧文案「无可清理」容易被读成程序没扫到它。
+                  const scannedBytes = harness.groups.reduce((sum, g) => sum + (g.bytes ?? 0), 0);
                   const statusLine = missing
                     ? `未安装 · ${harness.probes.length} 条检测路径均不存在`
                     : harness.status === 'empty'
-                      ? '已安装 · 无可清理'
+                      ? scannedBytes > 0
+                        ? `已安装 · 暂无过期文件（扫到 ${formatBytes(scannedBytes)}）`
+                        : '已安装 · 无可清理'
                       : confirmBytes > 0
                         ? `含需确认项 ${formatBytes(confirmBytes)}`
                         : '';

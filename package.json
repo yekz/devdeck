@@ -15,7 +15,8 @@
     "predev": "node scripts/build-mcp.mjs && node scripts/build-harness-cleanup.mjs",
     "mcp": "node scripts/build-mcp.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:cleanup": "node scripts/test-all.mjs --cleanup-only",
+    "test": "node scripts/test-all.mjs",
     "icons": "node scripts/icons.mjs",
     "tauri": "tauri"
   },

@@ -141,6 +141,37 @@ const PROTECTED_EXT = new Set(['.sqlite', '.sqlite3', '.vscdb', '.db', '.db-wal'
 const PROTECTED_DIRS = new Set(['local storage', 'session storage', 'network', 'indexeddb']);
 const PROTECTED_FILES = new Set(['preferences', 'local state', 'cookies', 'cookies-journal', 'login data', 'web data']);
 
+/**
+ * harness-rules.json 里每个 harness 的 keep 是「绝对不能删的路径」。旧实现只把它渲染
+ * 到界面上，删除时压根没看——一旦某条 entries / cache-scan 路径覆盖到它就会误删。
+ * 这里在 run() 开头把当前平台的 keep 展开成规范路径集合，注入 isProtectedPath。
+ */
+let KEEP_ROOTS = [];
+let CARVEOUT_ROOTS = [];
+
+/** 统一成分隔符为 / 的比较串；Windows 不分大小写，并去掉长路径前缀。 */
+function normPath(p) {
+  let s = String(p);
+  if (s.startsWith('\\\\?\\')) s = s.slice(4);
+  s = s.replace(/[\\/]+/g, '/').replace(/\/+$/, '');
+  return IS_WIN ? s.toLowerCase() : s;
+}
+
+/** 这条路径是否落在 keep 声明的保护范围里。 */
+function isKept(p) {
+  if (!KEEP_ROOTS.length) return false;
+  const n = normPath(p);
+  for (const k of KEEP_ROOTS) {
+    // 目录单元包含 keep：递归删会连它一起删，一律保护，不能开口子。
+    if (k.startsWith(n + '/')) return true;
+    if (n !== k && !n.startsWith(k + '/')) continue;
+    // n 落在 k 的子树里：更深的显式 entry 是用户主动开的口子（例：zcode 的 plugins/cache）
+    if (CARVEOUT_ROOTS.some((c) => c.startsWith(k + '/') && (n === c || n.startsWith(c + '/')))) continue;
+    return true;
+  }
+  return false;
+}
+
 /** 这个路径（文件或目录）里有没有不该删的东西 */
 function isProtectedPath(p) {
   const base = path.basename(p).toLowerCase();
@@ -149,6 +180,7 @@ function isProtectedPath(p) {
   if (PROTECTED_EXT.has(ext)) return true;
   const parts = p.toLowerCase().split(/[\\/]+/);
   for (const part of parts) if (PROTECTED_DIRS.has(part)) return true;
+  if (isKept(p)) return true;
   return false;
 }
 
@@ -293,6 +325,9 @@ function planEntry(entry, cutoff, rules) {
       if (e.isSymbolicLink()) continue;
       if (mode === 'temp' && !matchTemp(e.name, entry.patterns && entry.patterns !== 'inherit' ? entry.patterns : rules.tempPatterns)) continue;
       const full = path.join(root, e.name);
+      // 直接落在保护范围内的子项（keep 声明的目录、受保护目录名、受保护文件）整项不碰，
+      // 也不计入「可释放」估算，避免界面把它显示成待删项。
+      if (isProtectedPath(full)) continue;
       const w = e.isDirectory()
         ? walk(full, cutoff, undefined)
         : (() => {
@@ -306,7 +341,21 @@ function planEntry(entry, cutoff, rules) {
       if (e.isDirectory()) scan.dirs++;
       // 只要有任一文件在窗口内，整项跳过（不切碎跨天的会话）
       if (w.newest >= cutoff) continue;
-      if (w.hasProtected) continue; // 目录里有状态库：整体不删，留给 files 模式兜
+      // 目录名本身受保护（Local Storage / Network / keep 声明的目录）：整体不删。
+      // 注意 walk 会继续下钻这类目录，它的文件也在 oldFiles 里，所以不能在这里
+      // 退化成逐文件，否则等于把「整体保留」拆成了「删空内容」。
+      if (e.isDirectory() && w.hasProtected) continue;
+      if (e.isDirectory() && w.oldHasProtected) {
+        // 目录里有受保护的「文件」（状态库 / keep 文件）：绝不能整目录 recursive
+        // 删，那会把状态库一起带走。改成逐文件：只列「过期且未受保护」的文件
+        // 为可删单元，其余原样保留。
+        for (const f of w.oldFiles) {
+          if (isProtectedPath(f)) continue;
+          const s = statSafe(f);
+          units.push({ path: f, files: 1, bytes: s ? s.size : 0, kind: 'file' });
+        }
+        continue;
+      }
       units.push({ path: full, files: w.files, bytes: w.bytes, kind: e.isDirectory() ? 'dir' : 'file' });
     }
     return { units, scan, missing: false };
@@ -364,6 +413,20 @@ function run(opts) {
   const cutoffMs = startOfToday - (keepDays - 1) * 86400000;
   const apply = opts.action === 'clean' && !opts.dryRun;
 
+  // keep 不是装饰：把当前平台生效的 keep 路径注入 isProtectedPath，删除时真正生效。
+  // 口子只认「显式声明」：作者在 keep 子树里又写了一条更深的 entry（例：zcode 的
+  // plugins/cache，keep 的 why 明写「只清其中的 cache 目录」），说明是有意放行。
+  // cache-scan 动态发现的缓存目录不算显式声明——doubao 把整个 sandbox_runtime 写进
+  // keep 并注明「删了要重装组件」，那种整棵保留的意图必须尊重，不能由脚本推断推翻。
+  const active = rules.harnesses.filter((h) => !Array.isArray(h.os) || h.os.includes(PLATFORM));
+  KEEP_ROOTS = active.flatMap((h) => h.keep || []).map((k) => normPath(expand(k.path)));
+  const activeEntries = active.flatMap((h) =>
+    (h.entries || []).filter((e) => !Array.isArray(e.os) || e.os.includes(PLATFORM)),
+  );
+  CARVEOUT_ROOTS = activeEntries
+    .map((e) => normPath(expand(e.path)))
+    .filter((e) => KEEP_ROOTS.some((k) => e.startsWith(k + '/')));
+
   const items = [];
   const totals = { bytes: 0, files: 0, dirs: 0, reclaim: 0, removed: 0 };
   const allFailed = [];
@@ -382,6 +445,7 @@ function run(opts) {
     });
 
     let harnessReclaim = 0;
+    let harnessRemoved = 0;
     let harnessFiles = 0;
     let harnessDirs = 0;
     let harnessConfirm = 0;
@@ -413,6 +477,7 @@ function run(opts) {
       }
       harnessConfirm += skipped ? allBytes : 0;
       harnessReclaim += res.reclaim;
+      harnessRemoved += res.removed;
       harnessFiles += files;
       harnessDirs += dirs;
 
@@ -450,6 +515,7 @@ function run(opts) {
     }
 
     totals.reclaim += harnessReclaim;
+    totals.removed += harnessRemoved;
     totals.files += harnessFiles;
     totals.dirs += harnessDirs;
     for (const g of groups) totals.bytes += g.bytes;
@@ -457,6 +523,8 @@ function run(opts) {
     items.push({
       id: h.id,
       name: h.name,
+      // installed = 有东西可清；empty = 装了但没得清（含「扫到几十 MB、都还没过期」，
+      // 见界面文案「暂无过期文件」）；missing = 未安装。前端排序/默认选中依赖这个语义。
       status: !installed ? 'missing' : harnessReclaim > 0 ? 'installed' : 'empty',
       probes,
       reclaim: harnessReclaim,
@@ -468,6 +536,7 @@ function run(opts) {
     });
   }
 
+  const confirm = items.reduce((a, i) => a + (i.confirmBytes || 0), 0);
   const result = {
     ok: true,
     action: opts.action,
@@ -476,14 +545,9 @@ function run(opts) {
     keepDays,
     cutoff: new Date(cutoffMs).toISOString(),
     scannedAt: new Date().toISOString(),
-    totals: {
-      reclaim: totals.reclaim,
-      files: totals.files,
-      dirs: totals.dirs,
-      bytes: totals.bytes,
-    },
     includeConfirm: opts.includeConfirm,
-    totals: { ...totals, confirm: items.reduce((a, i) => a + (i.confirmBytes || 0), 0) },
+    // totals 只写一次（旧代码写了两次同名键，后者静默覆盖前者）。
+    totals: { ...totals, confirm },
     items,
     failed: allFailed,
     logPath: null,

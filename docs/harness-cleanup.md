@@ -54,6 +54,15 @@
 
 其中最大的几个：`com.qodercn.app.stable\main.sqlite` 1390 MB、`remote-control.sqlite` 757 MB、`Trae CN\ModularData\ai-agent\database.db` 603 MB。它们是**体积大头但不是垃圾**，模块只报告不清理，并在右栏注明「保留原因」。
 
+> 2026-11-13 补：这份「永不删除」以前只是**展示层约定**，`keep` 列表和 `isProtectedPath` 都没接进删除判定，
+> 而 `entries` 模式整目录 `recursive` 删时只检查了「目录名是否受保护」，子目录里混一个 `.sqlite` 就会被一起带走
+> （数据丢失级）。现已修：① `keep` 展开成路径集合注入 `isProtectedPath`，删除时真正生效；② `entries` 遇到
+> 受保护**目录名**整棵跳过，遇到受保护**文件**退化为逐文件清理，绝不整目录删；③ `keep` 是硬性安全边界，
+> 例外必须由 rules **显式声明**——在 keep 子树里又写一条更深的 entry（如 `zcode/cli/plugins/cache`，其 keep
+> 的 why 明写「只清其中的 cache 目录」）才算作者主动开的口子；`cache-scan` 动态发现出来的缓存目录不算，
+> 否则 doubao 的 `sandbox_runtime`（why「删了要重装组件」）会被脚本推断推翻。回归测试见
+> `tests/cleanup.test.mjs`（`node --test "tests/*.test.mjs"`，已接入 `npm test`）。
+
 ## 5. 架构：逻辑在 exe 外
 
 ```
@@ -145,6 +154,7 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 - 扫描（dry-run）：5 秒，16 个 harness，默认可清 2.94 GB（3,145,447,235 字节）/ 6,169 文件 / 1,065 目录，另有 541.3 MB 需确认。
 - 单条真实清理（`--clean --only doubao`）：10.7 MB / 68 文件，日志 `2026-11-11-1702.log` 有逐文件 `rm` 行，`index.json` 追加一条（reclaim 11250282 / removed 68 / failed 0）。
 - `npx tsc -p tsconfig.json --noEmit` 通过；`npm run build:renderer` 通过（js 275.47 kB）；`cargo check` 通过（9 条既存 warning，无新增）。
+- `node --test "tests/*.test.mjs"`：10 条清理回归用例全过（含「entries 不删 .sqlite」「keep 真生效」「carveout 不误伤」「长路径 / 只读文件」）。`npm test` = 先跑这批 JS 用例，再跑 `cargo test`。
 ## 12. 跨平台（macOS 支持）
 
 先把「哪些是路径」和「路径长什么样」分开，这是加 mac 版唯一要动的地方。

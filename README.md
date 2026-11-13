@@ -25,7 +25,7 @@ npm install
 npm run dev        # tauri dev：beforeDevCommand 自动起 vite(:5273)，再编 Rust
 npm run build      # tauri build，出 NSIS 安装包
 npm run typecheck  # 前端 TS 类型检查
-npm test           # = cargo test --manifest-path src-tauri/Cargo.toml，跑 Rust 单测
+npm test           # 清理脚本 JS 回归用例 + Rust 单测（cargo 不在 PATH 时自动走 cargo-check.bat）
 npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 ```
 

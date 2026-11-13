@@ -69,7 +69,7 @@ export interface CleanupScan {
   cutoff: string;
   scannedAt: string;
   includeConfirm: boolean;
-  totals: { reclaim: number; files: number; dirs: number; bytes: number; confirm: number };
+  totals: { reclaim: number; files: number; dirs: number; bytes: number; confirm: number; removed?: number };
   items: CleanupHarness[];
   failed: { path: string; error: string }[];
   logPath: string | null;
