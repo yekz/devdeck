@@ -25,7 +25,8 @@ npm install
 npm run dev        # tauri dev：beforeDevCommand 自动起 vite(:5273)，再编 Rust
 npm run build      # tauri build，出 NSIS 安装包
 npm run typecheck  # 前端 TS 类型检查
-npm test           # 清理脚本 JS 回归用例 + Rust 单测（cargo 不在 PATH 时自动走 cargo-check.bat）
+npm test           # 23 条 JS 回归用例（清理逻辑 + Windows 路径层）+ Rust 单测（cargo 不在 PATH 时自动走 cargo-check.bat）
+npm run test:cleanup  # 只跑 JS 那批
 npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 ```
 
@@ -258,6 +259,8 @@ token 走请求头 `x-devdeck-token`（也接受 `?token=`），路由：
 - **历史迁移**：外壳原本是 Electron，已整体迁到 Tauri 2 并删掉 Electron 代码（旧版安装包的主进程在部分机器上起来就静默退出，只有 `--single-process` 能跑，这是迁移的直接原因）。
 - MCP server 是独立的 Node 进程（`src/mcp/server.ts` → `dist/mcp/server.cjs` → 复制到 `src-tauri/resources/mcp/server.cjs`），由 `scripts/build-mcp.mjs` 完成打包与复制。GUI 退出后它会因为 `control.json` 失效而报错，这是预期行为。
 - 前端图表/样式都在 `src/renderer/styles.css`，设计稿在 `docs/superpowers/specs/2026-11-09-devdeck-design.md`（那份文档写于旧外壳时期，数据结构部分仍可参考，外壳相关段落已过时）。
+- **自定义 Windows manifest 有构建期守卫**：`src-tauri/build.rs` 在 `tauri_build` 嵌入 `windows-app-manifest.xml` 之前，先检查纯 ASCII、根级 `<assemblyIdentity type="win32">`、Common-Controls v6、`longPathAware=true` 四项，缺一即 `cargo check` 直接失败。因为这类错误 `cargo check`/`build` 本身不会报，只有真正启动 exe 才以 `os error 14001` 暴露，改 manifest 时务必保留这四项。
+- **清理脚本可被 import**：`scripts/harness-cleanup/cleanup.mjs` 的入口有主模块守卫，正常 `node cleanup.mjs --scan/--clean`（Rust 也是这么 spawn 的）照常输出 JSON，而 `import` 它只拿到 `lp`/`normPath`/`isProtectedPath` 等纯函数、不触发任何扫描。别拆成多文件——`harness.rs::ensure_user_scripts` 只复制 `cleanup.mjs`/`harness-rules.json`/`README.md` 三个文件。改完源文件记得跑 `node scripts/build-harness-cleanup.mjs` 同步 `src-tauri/resources/harness-cleanup/` 副本。
 
 ## 已知限制（Windows）
 

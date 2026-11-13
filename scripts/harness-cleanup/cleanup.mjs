@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RULES_PATH = path.join(HERE, 'harness-rules.json');
@@ -121,10 +121,16 @@ function display(abs) {
   return abs;
 }
 
-/** Windows 长路径前缀：.qoder-cn\logs\runs 里有超过 260 字符的目录 */
+/**
+ * Windows 长路径前缀：.qoder-cn\logs\runs 里有超过 260 字符的目录。
+ * UNC 路径不能简单拼前缀：`\\server\share` + `\\?\` 是非法的，正确写法是把
+ * 前导 `\\` 换成 `\\?\UNC\`。当前规则里没有 UNC 路径，但网络盘 / 映射盘
+ * 上的项目迟早会碰到，这里先把边界补对。
+ */
 function lp(p) {
   if (!IS_WIN) return p;
-  if (p.startsWith('\\\\?\\')) return p;
+  if (p.startsWith('\\\\?\\')) return p; // 已带前缀（含 \\?\UNC\）原样返回，保证幂等
+  if (p.startsWith('\\\\')) return '\\\\?\\UNC\\' + p.slice(2); // UNC: \\server\share → \\?\UNC\server\share
   return '\\\\?\\' + p;
 }
 
@@ -638,15 +644,43 @@ function appendIndex(entry) {
   fs.writeFileSync(idxPath, JSON.stringify(list.slice(0, 200), null, 2), 'utf8');
 }
 
+// ── 导出（给回归测试用；不拆模块，Rust 侧只复制这一个文件） ──────────────────
+// 这些是纯路径/判定函数，import 本文件时不应触发任何扫描或写盘。
+export { lp, normPath, expand, display, isProtectedPath, isKept, isDeletableRoot, matchTemp };
+
+/**
+ * 是否作为主模块运行。Rust 用 `node <script> --scan/--clean` 启动它，
+ * 所以这里必须把那条路径识别出来，否则会静默不输出 JSON。
+ * realpathSync.native 用来消掉 junction / 符号链接（Windows 的 AppData 可能被重定向），
+ * 并做大小写无关比较；取不到时退回 file:// URL 比较。
+ */
+function isMainModule() {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  try {
+    const a = fs.realpathSync.native(path.resolve(arg));
+    const b = fs.realpathSync.native(fileURLToPath(import.meta.url));
+    return IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    try {
+      return pathToFileURL(path.resolve(arg)).href === import.meta.url;
+    } catch {
+      return false;
+    }
+  }
+}
+
 // ── 入口 ────────────────────────────────────────────────────────────────────
-try {
-  const opts = parseArgs(process.argv.slice(2));
-  if (opts.logDir) LOG_DIR = path.resolve(expand(opts.logDir));
-  const result = run(opts);
-  process.stdout.write(JSON.stringify(result) + '\n');
-} catch (err) {
-  process.stdout.write(
-    JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err) }) + '\n',
-  );
-  process.exitCode = 1;
+if (isMainModule() || process.argv.slice(2).some((a) => a === '--scan' || a === '--clean')) {
+  try {
+    const opts = parseArgs(process.argv.slice(2));
+    if (opts.logDir) LOG_DIR = path.resolve(expand(opts.logDir));
+    const result = run(opts);
+    process.stdout.write(JSON.stringify(result) + '\n');
+  } catch (err) {
+    process.stdout.write(
+      JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err) }) + '\n',
+    );
+    process.exitCode = 1;
+  }
 }

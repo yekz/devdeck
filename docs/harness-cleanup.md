@@ -21,7 +21,7 @@
 
 **目录级判定（关键）**：run/session 这类目录按「目录内最新文件 mtime」判定；只要有一个文件在窗口内，整个目录跳过。这样不会把一次跨天的会话日志切碎。
 
-**执行不中断**：单个文件删除失败（占用/权限/长路径）只记录，不中断整轮；`\\?\` 长路径前缀（`.qoder-cn\logs\runs` 有 987 个目录，部分路径超 260 字符）。
+**执行不中断**：单个文件删除失败（占用/权限/长路径）只记录，不中断整轮；`\\?\` 长路径前缀（`.qoder-cn\logs\runs` 有 987 个目录，部分路径超 260 字符）。`lp()` 对 UNC 路径另做处理：`\\server\share` 要转成 `\\?\UNC\server\share`，直接拼 `\\?\` 会得到非法前缀。当前规则里没有 UNC 路径，这是给网络盘/映射盘留的边界（单测覆盖）。
 
 ## 3. Harness 注册表（16 项，路径已实测）
 
@@ -61,7 +61,8 @@
 > 例外必须由 rules **显式声明**——在 keep 子树里又写一条更深的 entry（如 `zcode/cli/plugins/cache`，其 keep
 > 的 why 明写「只清其中的 cache 目录」）才算作者主动开的口子；`cache-scan` 动态发现出来的缓存目录不算，
 > 否则 doubao 的 `sandbox_runtime`（why「删了要重装组件」）会被脚本推断推翻。回归测试见
-> `tests/cleanup.test.mjs`（`node --test "tests/*.test.mjs"`，已接入 `npm test`）。
+> `tests/cleanup.test.mjs`；Windows 路径层（`lp()` / `normPath()` / `isProtectedPath()` 等）另见
+> `tests/cleanup-path.test.mjs`，两批都经 `scripts/test-all.mjs` 枚举进 `npm test`。
 
 ## 5. 架构：逻辑在 exe 外
 
@@ -154,7 +155,7 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 - 扫描（dry-run）：5 秒，16 个 harness，默认可清 2.94 GB（3,145,447,235 字节）/ 6,169 文件 / 1,065 目录，另有 541.3 MB 需确认。
 - 单条真实清理（`--clean --only doubao`）：10.7 MB / 68 文件，日志 `2026-11-11-1702.log` 有逐文件 `rm` 行，`index.json` 追加一条（reclaim 11250282 / removed 68 / failed 0）。
 - `npx tsc -p tsconfig.json --noEmit` 通过；`npm run build:renderer` 通过（js 275.47 kB）；`cargo check` 通过（9 条既存 warning，无新增）。
-- `node --test "tests/*.test.mjs"`：10 条清理回归用例全过（含「entries 不删 .sqlite」「keep 真生效」「carveout 不误伤」「长路径 / 只读文件」）。`npm test` = 先跑这批 JS 用例，再跑 `cargo test`。
+- `npm test`（经 `scripts/test-all.mjs` 显式枚举 `tests/*.test.mjs`）：**23 条 JS 用例全过** —— `tests/cleanup.test.mjs` 11 条（「entries 不删 .sqlite」「keep 真生效」「carveout 不误伤」「长路径 / 只读文件」「totals.removed」「status 语义」等）+ `tests/cleanup-path.test.mjs` 12 条（UNC/盘符长路径前缀、分隔符与大小写、`isProtectedPath`/`isDeletableRoot`/`matchTemp`、import 不触发扫描、Rust 式 spawn 仍输出 JSON）；再跑 `cargo test`（103 passed）。`npm run test:cleanup` 只跑 JS 那批。
 ## 12. 跨平台（macOS 支持）
 
 先把「哪些是路径」和「路径长什么样」分开，这是加 mac 版唯一要动的地方。
@@ -183,7 +184,7 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 |---|---|
 | 路径惯例 | `TOKENS` 表 + `DISPLAY_ROOTS` |
 | 路径分隔符 / 大小写 | `SEP`、`IS_WIN`；`isProtectedPath` 按 `[\\/]` 切分 |
-| 长路径 | `lp()` 只在 Windows 加 `\\?\` 前缀 |
+| 长路径 | `lp()` 只在 Windows 加 `\\?\` 前缀；UNC 走 `\\?\UNC\` 分支（幂等） |
 | 删除边界 | `isDeletableRoot()` 的平台守卫（盘根 / `/` / HOME / Application Support 一律拒） |
 | 日志目录 | Rust 侧用 `--log-dir` 显式传给脚本，两边永远同一个地方（mac 是 `~/Library/Application Support/<identifier>/cleanup-logs`） |
 | node 可执行文件 | `harness.rs::node_bin()`：`DEV_DECK_NODE` → mac 的 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node` → Windows 的 nvm/volta/Program Files → 退回 PATH 里的 `node`。从 Finder 启动的 GUI 拿不到 shell PATH，所以必须显式找 |
