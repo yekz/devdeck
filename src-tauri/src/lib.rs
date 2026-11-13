@@ -582,6 +582,12 @@ pub fn timeline(label: &str) {
     let boot = BOOT.get_or_init(std::time::Instant::now);
     let line = format!("{}ms {label}\n", boot.elapsed().as_millis());
     let path = config::user_data_dir().join("timeline.log");
+    // 以前是纯 append，从不轮转：装了几个月后这个文件长到几百 KB（实测 552KB），
+    // 每次都只追加不改写，纯属往用户磁盘里漏垃圾。启动时间线留最近几轮的足够用。
+    const TIMELINE_CAP: u64 = 256 * 1024;
+    if std::fs::metadata(&path).map(|m| m.len() > TIMELINE_CAP).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = f.write_all(line.as_bytes());
@@ -742,6 +748,24 @@ pub fn run() {
         }
     };
     applog::log(format!("DevDeck {} 启动", env!("CARGO_PKG_VERSION")));
+    // 旧版（Electron 时期）残留检测：Chromium 的缓存目录还留在同一个数据目录里占地方，
+    // 没有任何代码会读它们。只报不清，用户自己在设置里决定要不要删。
+    //
+    // 放后台线程：这是递归遍历磁盘的操作，几百 MB / 几万个文件时能跑上百毫秒，
+    // 直接塞进启动路径会顶掉「首帧先出清单」的优化。
+    std::thread::spawn(|| {
+        let legacy = config::legacy_electron_leftovers();
+        if legacy.is_empty() {
+            return;
+        }
+        let total: u64 = legacy.iter().map(|(_, n)| n).sum();
+        applog::log(format!(
+            "数据目录里有旧版（Electron 时期）残留 {} 项、共 {:.1} MB，没有任何代码会读，可以手动删除：{}",
+            legacy.len(),
+            total as f64 / 1024.0 / 1024.0,
+            legacy.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("、")
+        ));
+    });
     std::panic::set_hook(Box::new(|info| {
         applog::log(format!("内部错误：{info}"));
         eprintln!("DevDeck panic: {info}");

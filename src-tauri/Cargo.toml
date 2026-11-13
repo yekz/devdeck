@@ -26,7 +26,20 @@ rand = "0.8"
 chrono = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_Globalization"] }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_Globalization",
+  # GetExtendedTcpTable：一次原生调用拿全表（含 IPv6），替代 2.8s 的 powershell 兜底
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  # CreateJobObjectW 的参数用了 SECURITY_ATTRIBUTES，没有这个 feature 该函数不会导出
+  "Win32_Security",
+  # Job Object：DevDeck 退出时由内核收掉整棵子进程树
+  "Win32_System_JobObjects",
+] }
 
 [profile.release]
 opt-level = "s"

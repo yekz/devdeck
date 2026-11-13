@@ -16,6 +16,68 @@ pub fn user_data_dir() -> PathBuf {
     dir
 }
 
+/// 老版本（Electron 时期）留在同一个数据目录里的东西。
+///
+/// 1.0 之前 DevDeck 是 Electron 应用，数据目录也是 `%APPDATA%\DevDeck`，
+/// 于是 Chromium 的缓存目录和现在的 config.json / logs 混在一起。这些目录白占几十到几百 MB，
+/// 而且没有任何代码会读它们。这里只负责**报出来**，不擅自删：用户可能有自己的判断，
+/// 而且真装了旧版本还在用的话，删了等于砸它的缓存。
+pub const LEGACY_ELECTRON_ENTRIES: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GPUPersistentCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "blob_storage",
+    "Local Storage",
+    "Session Storage",
+    "Extension State",
+    "Shared Dictionary",
+    "Network",
+    "Local State",
+    "Preferences",
+    "DIPS",
+    "DIPS-wal",
+    "declarative_performance_observer.db",
+    "declarative_performance_observer.db-journal",
+];
+
+/// 扫描数据目录里残留的旧 Electron 文件，返回 (名字, 占用字节数)。
+/// 单次启动只该调一次，节点多的时候纯 IO，别放 tick 里。
+pub fn legacy_electron_leftovers() -> Vec<(String, u64)> {
+    let dir = user_data_dir();
+    let mut out = Vec::new();
+    for name in LEGACY_ELECTRON_ENTRIES {
+        let p = dir.join(name);
+        let Ok(meta) = fs::metadata(&p) else { continue };
+        let size = if meta.is_dir() { dir_size(&p) } else { meta.len() };
+        // 空壳目录（0 字节）不值得提
+        if size > 0 {
+            out.push(((*name).to_string(), size));
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// 递归求目录体积。只用来给用户看一眼占了多少，出错就当 0，不往外抛。
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else { return 0 };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            total += dir_size(&entry.path());
+        } else {
+            total += meta.len();
+        }
+    }
+    total
+}
+
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()

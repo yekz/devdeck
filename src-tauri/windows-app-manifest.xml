@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity
+    type="win32"
+    name="com.chonghuo.devdeck"
+    version="1.0.0.0"
+    processorArchitecture="*"
+  />
+  <!--
+    Custom Windows manifest. tauri-build ships only a Common-Controls v6
+    dependency block by default; we keep it and add longPathAware.
+
+    Why longPathAware: DevDeck scans project trees, reads devdeck.json, writes
+    logs and cleans harness caches. Deep project paths (node_modules inside a
+    monorepo is the norm) hit the MAX_PATH(260) limit, which shows up as
+    "the file is right there but cannot be read". Declaring it here lifts the
+    limit for this process. The machine-wide LongPathsEnabled registry switch
+    is a separate thing; both together remove all limits, but this alone
+    already covers the vast majority of long paths.
+
+    Why Common-Controls v6 stays: removing it drops WebView2 and native
+    controls back to the Win95 look.
+
+    Deliberately NOT added:
+      - requestedExecutionLevel: Tauri defaults to asInvoker, which matches the
+        product (installing must not require administrator).
+      - dpiAware: tao sets DPI awareness at runtime via
+        SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2); declaring it in the
+        manifest as well conflicts with that.
+
+    NOTES for whoever edits this file next:
+      - assemblyIdentity above is MANDATORY. Without it the SxS loader rejects
+        the whole manifest and the binary refuses to start with
+        os error 14001 ("the application has failed to start because its
+        side-by-side configuration is incorrect"). Verified the hard way.
+      - keep this file ASCII-only. Manifest resources get processed by tools
+        that may assume ANSI, and a comment in a non-ASCII encoding can make
+        the XML parser reject the whole manifest, silently losing
+        longPathAware.
+  -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

@@ -18,6 +18,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const GLOBAL_GROUP: &str = "全局";
 
 pub const START_TIMEOUT_MS: u64 = 60_000;
+/// 声明了 url 的服务，HTTP 探不通时最多等这么久；超过就退回端口判据（原因里标注 HTTP 未应答）。
+/// 比 START_TIMEOUT_MS 短得多：端口都已经在听了，没必要让用户干等满一分钟。
+pub const HTTP_GRACE_MS: u64 = 12_000;
 /// 定时探活：面板开着时勤一点，收起来后稀一点
 pub const HEALTH_VISIBLE_MS: u64 = 5_000;
 pub const HEALTH_HIDDEN_MS: u64 = 20_000;
@@ -215,16 +218,29 @@ fn join_pids(pids: &[u32]) -> String {
     pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
 }
 
-/// 「起来了」的判据。声明了 url 的服务必须 HTTP 应答，否则端口/日志命中都不算数。
+/// 「起来了」的判据。声明了 url 的服务默认必须 HTTP 应答，否则端口/日志命中都不算数。
+///
+/// `http_grace` 是给「探不通但确实活着」的服务留的降级口：
+/// 有些服务要 Host 头路由、要认证、或者只在自己解析得到的地址上应答，
+/// 裸 TCP 发一个 `GET /` 永远拿不到 `HTTP/`，于是一个正常工作的服务会被判死，
+/// 用户看到的是 60 秒后「启动超时」。宽限期到了就退回端口判据，并在原因里写明「HTTP 未应答」，
+/// 既不静默假装健康，也不无限卡住。
 pub fn readiness(
     url: Option<&str>,
     http_ok: bool,
     regex: bool,
     port: bool,
     grace: bool,
+    http_grace: bool,
 ) -> Option<&'static str> {
+    if url.is_some() && !http_ok {
+        if http_grace && (port || regex) {
+            return Some(if port { "端口就绪（HTTP 未应答）" } else { "日志命中（HTTP 未应答）" });
+        }
+        return None;
+    }
     if url.is_some() {
-        return if http_ok { Some("HTTP 应答") } else { None };
+        return Some("HTTP 应答");
     }
     if port {
         Some("端口就绪")
@@ -346,12 +362,20 @@ pub struct Registry {
     last_tick: u64,
     auto_start_done: bool,
     config_errors: Vec<ConfigError>,
+    /// 「退出时停止服务」开启时用的进程收养所；句柄一关，spawn 出来的整组进程跟着死。
+    /// 只在用户明确要求「退出就停」时才建，默认配置（退出后服务继续跑）下是 None。
+    #[cfg(windows)]
+    job: Option<proc::JobGuard>,
     /// 最近一次扫描结果，落盘缓存要用
     last_discovery: Option<DiscoveryResult>,
 }
 
 impl Registry {
     pub fn new(settings: Settings, runtimes: RuntimesStore) -> Self {
+        // 「退出时停止服务」才建 Job：那种语义下，DevDeck 崩掉也该把 dev server 一起带走。
+        // 默认 false（退出后服务继续跑、下次靠 runtimes.json 认领），这时绝不能建
+        // kill-on-close 的 Job，否则关闭面板会把用户的服务全杀了。
+        let stop_on_quit = settings.ui.stop_commands_on_quit;
         Self {
             services: Vec::new(),
             index: HashMap::new(),
@@ -374,6 +398,12 @@ impl Registry {
             last_tick: 0,
             auto_start_done: false,
             config_errors: Vec::new(),
+            #[cfg(windows)]
+            job: if stop_on_quit {
+                proc::JobGuard::new()
+            } else {
+                None
+            },
             last_discovery: None,
         }
     }
@@ -383,6 +413,23 @@ impl Registry {
     }
 
     pub fn update_settings(&mut self, settings: Settings) {
+        // 用户在设置里开关了「退出时停止服务」，Job 得跟着建/拆：
+        // 打开 → 新建一个收养所，之后 spawn 的进程都挂进去；
+        // 关闭 → 撤销 kill-on-close 再放手，回到「退出后继续跑」。
+        #[cfg(windows)]
+        {
+            let before = self.settings.ui.stop_commands_on_quit;
+            let after = settings.ui.stop_commands_on_quit;
+            if before != after {
+                if after {
+                    self.job = proc::JobGuard::new();
+                } else if let Some(job) = self.job.as_ref() {
+                    // 先撤销 kill-on-close 再放手，否则 drop 会立刻杀掉用户刚要求「继续跑」的进程
+                    job.release();
+                    self.job = None;
+                }
+            }
+        }
         self.settings = settings;
     }
 
@@ -581,14 +628,24 @@ impl Registry {
                 Adoption::Blocked => {
                     let port = self.services[i].def.port.unwrap_or(0);
                     let pids = proc::port_owner_pids(port);
+                    let excluded = proc::excluded_port_range(port);
                     let svc = &mut self.services[i];
                     svc.state = "blocked".into();
                     svc.owner = "external".into();
                     svc.blocked = Some((port, pids.clone()));
                     svc.status.clear();
                     svc.probe = "端口在听，但进程不应答".into();
-                    svc.detail = if pids.is_empty() {
-                        format!("端口 {port} 有僵尸进程占着，没有应答")
+                    // 三种情况要分开说，否则用户拿到的建议是错的：
+                    // 1. 落在系统保留区（Hyper-V/WSL2/Docker 登记的段）——没有任何进程占用，
+                    //    换端口才行，杀进程/强启都没用；
+                    // 2. 找得到占用者——正常提示 pid；
+                    // 3. 找不到——权限不够看不到，或者是个已经卡死的僵尸。
+                    svc.detail = if let Some((lo, hi)) = excluded {
+                        format!(
+                            "端口 {port} 落在系统保留区 {lo}-{hi} 里（Hyper-V/WSL2/Docker 常见），这个段里的端口任何程序都绑不上，请换一个端口"
+                        )
+                    } else if pids.is_empty() {
+                        format!("端口 {port} 有僵尸进程占着，没有应答（看不到进程，可能需要管理员权限）")
                     } else {
                         format!("端口 {port} 被 pid {} 占着（不应答）", join_pids(&pids))
                     };
@@ -1098,9 +1155,17 @@ impl Registry {
                     Some(url) => proc::http_ok(url, 600),
                     None => false,
                 };
-                if let Some(why) =
-                    readiness(svc.def.url.as_deref(), ready_by_http, ready_by_regex, ready_by_port, ready_by_grace)
-                {
+                // 给了 url 却一直探不通时，别让服务卡满 60 秒才报「启动超时」：
+                // 端口已经在听的话，过了 HTTP 宽限期就按端口判就绪，原因里带上「HTTP 未应答」。
+                let http_grace = now_ms().saturating_sub(svc.started_at) > HTTP_GRACE_MS;
+                if let Some(why) = readiness(
+                    svc.def.url.as_deref(),
+                    ready_by_http,
+                    ready_by_regex,
+                    ready_by_port,
+                    ready_by_grace,
+                    http_grace,
+                ) {
                     crate::applog::log(format!(
                         "{} 就绪（{why}{}）",
                         svc.name,
@@ -1461,10 +1526,26 @@ impl Registry {
         for port in port_check {
             if proc::probe_port(port) {
                 let pids = proc::port_owner_pids(port);
+                let excluded = proc::excluded_port_range(port);
                 let svc = &mut self.services[idx];
                 svc.owner = "external".into();
                 svc.state = "blocked".into();
                 svc.blocked = Some((port, pids.clone()));
+                // 保留区里的端口不是「被谁占着」——是内核不给用，强启和杀进程都白费。
+                // 这个分支必须单独给，否则用户会一直点强启，永远起不来还不知道为什么。
+                if let Some((lo, hi)) = excluded {
+                    svc.detail = format!("端口 {port} 落在系统保留区 {lo}-{hi} 里，不能使用");
+                    let name = svc.name.clone();
+                    crate::applog::log(format!(
+                        "启动 {name} 被挡住：端口 {port} 在系统保留区 {lo}-{hi} 内"
+                    ));
+                    return ActionResult {
+                        ok: false,
+                        error: Some(format!(
+                            "端口 {port} 落在系统保留区 {lo}-{hi} 里（Hyper-V/WSL2/Docker 会登记这些段），任何程序都绑不上；请改端口，强启无效"
+                        )),
+                    };
+                }
                 let who = if pids.is_empty() {
                     "别的进程".to_string()
                 } else {
@@ -1509,7 +1590,21 @@ impl Registry {
         }
 
         let mut command = if shell == "bash" {
-            let mut c = Command::new(bash_path());
+            let bp = bash_path();
+            // 退回 PATH 上的 "bash" 时它极可能是 WSL 启动器：那样 `bash -c` 会跑在 Linux 侧，
+            // 项目路径变成 /mnt/e/...、端口绑在 WSL 网络里，Windows 永远探不到，
+            // 用户只看到 60 秒后「启动超时」。这里提前说清楚，别让它静默失败。
+            if is_wsl_bash(&bp) && !Path::new(&bp).is_file() {
+                let msg = "找不到 Git Bash（PATH 上的 bash 是 WSL 的）。请安装 Git for Windows，\
+                           或设置环境变量 DEVDECK_BASH 指向 bash.exe"
+                    .to_string();
+                let svc = &mut self.services[idx];
+                svc.state = "error".into();
+                svc.error_line = Some(msg.clone());
+                svc.detail = msg.clone();
+                return ActionResult { ok: false, error: Some(msg) };
+            }
+            let mut c = Command::new(&bp);
             c.args(["-c", &cmd]);
             c
         } else {
@@ -1531,6 +1626,16 @@ impl Registry {
         match command.spawn() {
             Ok(mut child) => {
                 let pid = child.id();
+                // 「退出时停止服务」开着的话，把子进程挂进 Job：DevDeck 崩了、
+                // 被任务管理器结束，正常退出路径不会跑，kill-on-close 会代替它收尾。
+                #[cfg(windows)]
+                if let Some(job) = self.job.as_ref() {
+                    if !job.adopt(pid) {
+                        crate::applog::log(format!(
+                            "pid {pid} 没能挂进进程收养所（权限不足？），崩溃时它不会自动退出"
+                        ));
+                    }
+                }
                 crate::applog::log(format!(
                     "已拉起 {}：pid {pid}，shell={shell}，cwd={}，命令={cmd}",
                     self.services[idx].name,
@@ -2085,10 +2190,75 @@ fn attach_readers(
     }
 }
 
+/// 判断一个 bash.exe 是不是 WSL 的：`C:\Windows\System32\bash.exe` 是 WSL 启动器，
+/// 它执行 `bash -c "npm run dev"` 时跑在 Linux 侧，项目路径会变成 `/mnt/e/...`，
+/// 端口也绑在 WSL 的网络上，Windows 这边探不到 —— 表现为「启动超时」。
+fn is_wsl_bash(path: &str) -> bool {
+    let low = path.to_ascii_lowercase().replace('/', "\\");
+    // 裸写的 "bash" / "bash.exe" 交给 PATH 解析，Windows 上几乎总是 System32 里那个 WSL 启动器
+    if low == "bash" || low == "bash.exe" {
+        return true;
+    }
+    if !low.ends_with("bash.exe") {
+        return false;
+    }
+    low.contains("\\windows\\system32\\")
+        || low.contains("\\windows\\sysnative\\")
+        || low.contains("\\windowsapps\\")
+}
+
+/// 问 git 自己装在哪：`git --exec-path` 返回 `<GitRoot>\mingw64\libexec\git-core`，
+/// 由此反推 `<GitRoot>\bin\bash.exe`。比写死盘符可靠（Git 常装在 D 盘或用户目录），
+/// 也能覆盖便携版 Git。返回的命令行不可用时悄悄失败。
+fn git_root_from_exec_path() -> Option<PathBuf> {
+    let out = proc::silent(Command::new("git"))
+        .args(["--exec-path"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    // libexec/git-core → 上三级是 Git 根目录
+    let core = PathBuf::from(text);
+    let root = core.parent()?.parent()?.parent()?;
+    Some(root.to_path_buf())
+}
+
+/// 问 `where bash` 到底解析到哪个文件：PATH 上的 bash 通常是 WSL 启动器，
+/// 但也可能是用户自己加的 Git Bash 目录，不能一律当成 WSL。
+fn where_bash() -> Option<String> {
+    let out = proc::silent(Command::new("where"))
+        .arg("bash")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .map(|l| l.to_string())
+}
+
+/// 找 bash.exe。顺序：环境变量 → git 自报的安装位置 → 常见路径 → PATH。
+/// 任何一步只要命中 WSL 的 bash 就跳过，绝不把 `bash -c` 交给 WSL。
 pub fn bash_path() -> String {
+    let mut candidates: Vec<String> = Vec::new();
     if let Ok(p) = std::env::var("DEVDECK_BASH") {
-        if Path::new(&p).is_file() {
-            return p;
+        candidates.push(p);
+    }
+    if let Some(root) = git_root_from_exec_path() {
+        for sub in ["bin\\bash.exe", "usr\\bin\\bash.exe"] {
+            candidates.push(root.join(sub).to_string_lossy().to_string());
         }
     }
     for p in [
@@ -2096,10 +2266,21 @@ pub fn bash_path() -> String {
         r"C:\Program Files\Git\bin\bash.exe",
         r"C:\Program Files (x86)\Git\bin\bash.exe",
     ] {
-        if Path::new(p).is_file() {
-            return p.to_string();
+        candidates.push(p.to_string());
+    }
+    for p in candidates {
+        if Path::new(&p).is_file() && !is_wsl_bash(&p) {
+            return p;
         }
     }
+    // PATH 上的 bash 可能是 Git Bash 也可能是 WSL，交给 where 判一下。
+    if let Some(p) = where_bash() {
+        if !is_wsl_bash(&p) {
+            return p;
+        }
+    }
+    // 所有已知位置都不存在时退回 PATH 上的 "bash"：它可能是 WSL，
+    // 所以 start_command 会用 is_wsl_bash 复核并给出明确报错，而不是让服务静默卡到超时。
     "bash".into()
 }
 
@@ -2144,16 +2325,45 @@ mod tests {
     #[test]
     fn services_with_url_wait_for_http_not_just_open_port() {
         // 声明了 url：端口在听也不算起来，必须 HTTP 应答
-        assert_eq!(readiness(Some("http://127.0.0.1:8767/"), false, true, true, false), None);
         assert_eq!(
-            readiness(Some("http://127.0.0.1:8767/"), true, false, true, false),
+            readiness(Some("http://127.0.0.1:8767/"), false, true, true, false, false),
+            None
+        );
+        assert_eq!(
+            readiness(Some("http://127.0.0.1:8767/"), true, false, true, false, false),
             Some("HTTP 应答")
         );
         // 没声明 url：维持原来的三路判据
-        assert_eq!(readiness(None, false, false, true, false), Some("端口就绪"));
-        assert_eq!(readiness(None, false, true, false, false), Some("日志命中 readyRegex"));
-        assert_eq!(readiness(None, false, false, false, true), Some("宽限期到"));
-        assert_eq!(readiness(None, false, false, false, false), None);
+        assert_eq!(readiness(None, false, false, true, false, false), Some("端口就绪"));
+        assert_eq!(readiness(None, false, true, false, false, false), Some("日志命中 readyRegex"));
+        assert_eq!(readiness(None, false, false, false, true, false), Some("宽限期到"));
+        assert_eq!(readiness(None, false, false, false, false, false), None);
+    }
+
+    #[test]
+    fn url_service_with_live_port_falls_back_after_http_grace() {
+        let url = Some("http://127.0.0.1:8767/");
+        // 宽限期未到：仍然死等 HTTP
+        assert_eq!(readiness(url, false, false, true, false, false), None);
+        // 宽限期到了且端口在听：按端口判就绪，但原因里必须写明 HTTP 没应答
+        assert_eq!(
+            readiness(url, false, false, true, false, true),
+            Some("端口就绪（HTTP 未应答）")
+        );
+        // 日志里命中了 readyRegex 也认，同样标注
+        assert_eq!(
+            readiness(url, false, true, false, false, true),
+            Some("日志命中（HTTP 未应答）")
+        );
+        // 宽限期到了但端口没听、日志没命中：不能凭空判活
+        assert_eq!(readiness(url, false, false, false, false, true), None);
+        // 端口在听、日志也命中时优先报端口
+        assert_eq!(
+            readiness(url, false, true, true, false, true),
+            Some("端口就绪（HTTP 未应答）")
+        );
+        // HTTP 一旦通了，仍然按最可信的判据报
+        assert_eq!(readiness(url, true, true, true, false, true), Some("HTTP 应答"));
     }
 
     #[test]
@@ -2284,6 +2494,24 @@ mod tests {
     }
 
     #[test]
+    fn is_wsl_bash_rejects_the_wsl_launcher_only() {
+        // 系统自带的 bash.exe 是 WSL 启动器，交给它 `bash -c` 会跑进 Linux 侧
+        assert!(is_wsl_bash(r"C:\Windows\System32\bash.exe"));
+        assert!(is_wsl_bash(r"c:\windows\system32\bash.exe"));
+        assert!(is_wsl_bash(r"C:\Windows\Sysnative\bash.exe"));
+        assert!(is_wsl_bash(r"C:\Program Files\WindowsApps\Foo\bash.exe"));
+        // PATH 上裸写的 "bash" 解析后多半也是 WSL，按 WSL 处理
+        assert!(is_wsl_bash("bash"));
+        assert!(is_wsl_bash("bash.exe"));
+        // Git Bash 是合法候选
+        assert!(!is_wsl_bash(r"D:\Program Files\Git\bin\bash.exe"));
+        assert!(!is_wsl_bash(r"C:\Program Files\Git\usr\bin\bash.exe"));
+        // 其它 shell 不该被当成 WSL bash
+        assert!(!is_wsl_bash(r"C:\Windows\System32\cmd.exe"));
+        assert!(!is_wsl_bash(r"C:\Windows\System32\wsl.exe"));
+    }
+
+    #[test]
     fn stop_clears_stale_port_status() {
         let dir = std::env::temp_dir().join("devdeck-test-stop-clear");
         let d = def("command");
@@ -2317,17 +2545,41 @@ mod tests {
 
 
 /// `*` 通配（够用：只处理文件名里的星号，不跨目录）
+/// 通配匹配：`*` 匹配任意长度（含空、含点），`?` 匹配恰好一个字符。
+///
+/// 旧实现只支持一个 `*` 且要求它落在结尾段（`*.log` 能匹配、`*2024*.log` 不能），
+/// 于是 `logs: ["logs/*-*.log"]` 这类常见声明会静默匹配不到任何文件，
+/// 用户看到的是「日志一直空着」，而不是报错。这里用经典的双指针回溯实现，
+/// 支持任意多个 `*` 与 `?`，不做递归以免长文件名爆栈。
 pub fn glob_match(name: &str, pat: &str) -> bool {
-    match pat.find('*') {
-        None => name == pat,
-        Some(star) => {
-            let (head, tail) = (&pat[..star], &pat[star + 1..]);
-            name.len() >= head.len() + tail.len()
-                && name.starts_with(head)
-                && name.ends_with(tail)
-                && !tail.contains('*')
+    let n: Vec<char> = name.chars().collect();
+    let p: Vec<char> = pat.chars().collect();
+    let (mut ni, mut pi) = (0usize, 0usize);
+    // 记下最近一个 `*` 的位置，回溯时从它后面重新对齐
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            ni += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if let Some(s) = star {
+            // 上一段没对上：让那个 `*` 多吃一个字符再试
+            pi = s + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
         }
     }
+    // 模式尾部剩下的必须全是 `*`（`*` 可以匹配空串）
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// 把 `scripts/tmp/*.log` 这样的声明展开成真实文件列表（相对 base）
@@ -2359,7 +2611,7 @@ pub fn expand_log_files(base: &Path, pattern: &str) -> Vec<PathBuf> {
 
 fn wildcard_part(pattern: &str) -> Option<String> {
     let file = pattern.rsplit(['/', '\\']).next()?.to_string();
-    if file.contains('*') {
+    if file.contains('*') || file.contains('?') {
         Some(file)
     } else {
         None
@@ -2376,7 +2628,28 @@ mod logfile_tests {
         assert!(glob_match("admin.log", "*.log"));
         assert!(!glob_match("admin.txt", "*.log"));
         assert!(glob_match("server.log", "server.log"));
+        // 轮转出来的 .1 也算同一份日志的延续，通配应当覆盖
+        assert!(glob_match("server.log.1", "*.log*"));
         assert!(!glob_match("server.log.1", "*.log"));
+    }
+
+    #[test]
+    fn glob_supports_multiple_stars_and_question_marks() {
+        assert!(glob_match("app-2024-01-02.log", "app-*-*-*.log"));
+        assert!(glob_match("a.log", "*.log"));
+        assert!(glob_match("abc.log", "a*c*.log"));
+        assert!(!glob_match("abc.txt", "a*c*.log"));
+        // `?` 恰好一个字符
+        assert!(glob_match("a1.log", "a?.log"));
+        assert!(!glob_match("a12.log", "a?.log"));
+        assert!(glob_match("devdeck-error.log", "devdeck-?????.log"));
+        // 连续星号与空匹配
+        assert!(glob_match("hello", "hello**"));
+        assert!(glob_match("", "*"));
+        assert!(glob_match("anything", "*"));
+        assert!(!glob_match("hello", "hello?"));
+        // 中间段的星号是旧实现的漏洞：以前只有结尾那一段能带 `*`
+        assert!(glob_match("server-2024-05.log", "server-*.log"));
     }
 
     #[test]

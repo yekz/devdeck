@@ -239,7 +239,10 @@ pub fn append_to_file(path: &std::path::Path, text: &str) {
                     );
                 }
             }
-            return;
+            // 注意：这里**不能** return 丢掉 text。
+            // 旧实现在轮转后直接返回，触发轮转的那一行日志凭空消失；
+            // 而这行往往正是「服务刚打出错误」的那一句，排查时会让人以为日志断了。
+            // 轮转已经把新文件建好，往下走正常追加即可。
         }
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -269,8 +272,18 @@ pub fn read_tail(path: &std::path::Path, n: usize) -> Vec<String> {
     let text = decode_bytes(&buf);
     let mut lines: Vec<&str> = text.lines().collect();
     if start > 0 && lines.len() > 1 {
-        // 第一行多半是从字符中间切开的
+        // 第一行多半是从字符中间切开的：
+        // 512KB 窗口的起点几乎总落在某一行中间，因此这里丢第一行是对的。
+        // 但 decode_bytes 若按 UTF-16/GBK 解码，切点还可能落在「一个多字节字符的中间」，
+        // 那样首行会带一个替换字符（U+FFFD）。把开头的 U+FFFD 一并去掉，
+        // 别让用户看到「�昨天 10:23 的日志」这种半截乱码。
         lines.remove(0);
+        if let Some(first) = lines.first_mut() {
+            *first = first.trim_start_matches('\u{FFFD}');
+            if first.is_empty() {
+                lines.remove(0);
+            }
+        }
     }
     if lines.len() > n {
         lines = lines.split_off(lines.len() - n);
@@ -300,5 +313,57 @@ mod file_tests {
         let p = std::env::temp_dir().join("devdeck-nope-xyz.log");
         let _ = std::fs::remove_file(&p);
         assert!(read_tail(&p, 5).is_empty());
+    }
+
+    #[test]
+    fn rotation_keeps_the_line_that_triggered_it() {
+        let dir = std::env::temp_dir().join(format!("devdeck-rot-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("svc.log");
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(rotated_path(&p));
+        // 直接把文件写成超过 4MB：append_to_file 只在「追加前」检查大小，
+        // 所以必须先用别的方式把文件撑大，才能走到轮转分支。
+        let filler = "x".repeat(1024);
+        let mut body = String::new();
+        for _ in 0..(FILE_CAP / 1024 + 8) {
+            body.push_str(&filler);
+            body.push('\n');
+        }
+        std::fs::write(&p, body.as_bytes()).unwrap();
+        assert!(std::fs::metadata(&p).unwrap().len() > FILE_CAP);
+        // 这一行会触发轮转：它绝不能在轮转时被丢掉
+        append_to_file(&p, "TRIGGER-LINE-KEEP-ME\n");
+        let tail = read_tail(&p, 20);
+        assert!(
+            tail.iter().any(|l| l.contains("TRIGGER-LINE-KEEP-ME")),
+            "轮转后触发轮转的那一行被丢了：{tail:?}"
+        );
+        // 旧文件被搬到了 .1
+        assert!(rotated_path(&p).exists(), "轮转后应有 .1 文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_tail_drops_half_a_multibyte_char() {
+        let dir = std::env::temp_dir().join(format!("devdeck-mb-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("mb.log");
+        let _ = std::fs::remove_file(&p);
+        // 造一个超过 512KB 窗口的文件，让窗口起点一定落在中文字符中间
+        let mut body = String::new();
+        for i in 0..40000 {
+            body.push_str(&format!("第{i}行 中文日志内容\n"));
+        }
+        std::fs::write(&p, body.as_bytes()).unwrap();
+        let tail = read_tail(&p, 5);
+        assert!(!tail.is_empty());
+        for line in &tail {
+            assert!(
+                !line.starts_with('\u{FFFD}'),
+                "首行不该带替换字符：{line:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

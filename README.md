@@ -153,6 +153,26 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 
 不想让 DevDeck 动别人的进程，就给 `portCheck: "self"`；反过来，端口必须独占、又想让 DevDeck 帮着清场的，留默认值。
 
+### 端口落在「系统保留区」里
+
+Windows 上有一段端口会被系统**预先排除**，典型的来源是 Hyper-V、WSL2、Docker Desktop：
+
+```powershell
+netsh int ipv4 show excludedportrange protocol=tcp
+```
+
+落在这些区间里的端口，**任何程序 bind 都会失败**，报的是 `WSAEACCES(10013)` 而不是「已被占用」。这时候面板不会说「被 pid X 占用」，而是直接告诉你区间：
+
+> 端口 50000 落在系统保留区 50000-50059 里（Hyper-V/WSL2/Docker 常见），这个段里的端口任何程序都绑不上，请换一个端口
+
+这种情况**强启无效**——没有进程可杀。要么换端口，要么调整系统的动态端口范围后重启 WSL/Hyper-V。
+
+### 声明了 url 但 HTTP 探不通
+
+服务跑起来了、端口在听，但 `url` 一直探不到 `HTTP/` 应答（要 Host 头路由、要认证、或者只在自己解析得到的地址上应答），以前会一直等到 60 秒报「启动超时」。
+
+现在有个 **12 秒宽限**：过了宽限期只要端口在听，就按「端口就绪（HTTP 未应答）」判定启动成功，同时在 `probe` 里注明 HTTP 没应答。这样既不静默假装健康，也不让用户干等一分钟。
+
 ## Podman（WSL rootful）
 
 容器在 WSL 里也一样管：DevDeck 调 `wsl.exe -d <发行版> -u root -e podman ...`，**只解析 stdout**（`wsl.exe` 会往 stderr 写 `Failed to translate` 之类的噪音，混进来会污染 JSON）。
@@ -172,8 +192,10 @@ npm run mcp        # 只重建 MCP server（predev/prebuild 也会自动跑）
 DevDeck 运行时开一个只监听 `127.0.0.1` 的控制 API（随机端口 + token，落在 `%APPDATA%\DevDeck\control.json`），安装包里带一个 stdio MCP server：`resources\mcp\server.cjs`。
 
 ```bash
-claude mcp add devdeck -- node "%LOCALAPPDATA%\Programs\DevDeck\resources\mcp\server.cjs"
+claude mcp add devdeck -- node "%LOCALAPPDATA%\DevDeck\resources\mcp\server.cjs"
 ```
+
+> 安装路径以 `control.json` 旁边那份为准：面板「设置 → MCP」里会显示实际路径，直接复制即可。早期版本装到 `%LOCALAPPDATA%\Programs\DevDeck\`，升级后旧目录可能残留，别照抄老文档。
 
 通用 JSON 配置（Cursor / Codex / 别的客户端）：
 
@@ -236,6 +258,18 @@ token 走请求头 `x-devdeck-token`（也接受 `?token=`），路由：
 - **历史迁移**：外壳原本是 Electron，已整体迁到 Tauri 2 并删掉 Electron 代码（旧版安装包的主进程在部分机器上起来就静默退出，只有 `--single-process` 能跑，这是迁移的直接原因）。
 - MCP server 是独立的 Node 进程（`src/mcp/server.ts` → `dist/mcp/server.cjs` → 复制到 `src-tauri/resources/mcp/server.cjs`），由 `scripts/build-mcp.mjs` 完成打包与复制。GUI 退出后它会因为 `control.json` 失效而报错，这是预期行为。
 - 前端图表/样式都在 `src/renderer/styles.css`，设计稿在 `docs/superpowers/specs/2026-11-09-devdeck-design.md`（那份文档写于旧外壳时期，数据结构部分仍可参考，外壳相关段落已过时）。
+
+## 已知限制（Windows）
+
+这些不是 bug，是实现上明确的取舍。看到对应现象时不用怀疑自己配置错了。
+
+- **没有交互式终端（ConPTY）**。命令服务的 `stdin` 接的是 `Stdio::null()`，所以任何等键盘输入的程序都会卡住直到超时。需要交互的（`npm create`、提示选模板的生成器、`read -p` 的脚本）请先在终端里跑完，再把成品命令登记进 `devdeck.json`。
+- **起不来时的报错来自端口/日志，不来自退出码**。服务启动判据是「端口就绪 / `readyRegex` 命中 / HTTP 应答」，不看进程退出码——这样才容得下会 fork 子进程的脚本。代价是：进程秒退但端口恰好被别人的服务占着时，面板会有一小段误判窗口。
+- **探活默认只认 HTTP 应答**。声明了 `url` 的服务，如果它需要 Host 头路由、需要认证、或只在自己解析得到的地址上应答，裸 TCP 的 `GET /` 拿不到 `HTTP/`。这种情况有 12 秒宽限（见上文），但 `probe` 会一直标着「HTTP 未应答」。真想让它彻底绿，把 `url` 去掉、改用 `readyRegex` 或端口判据。
+- **强启依赖 `taskkill /T /F`**。以管理员权限跑起来的进程、或者被反作弊/安全软件保护的进程，DevDeck 杀不掉；这种情况会一路走到「找不到占用者」，提示可能需要管理员权限。
+- **不接管别人的端口分配**。DevDeck 不修改系统动态端口范围，也不清 Hyper-V 的保留段。端口落在保留区时只能换端口（见「端口冲突与强启」）。
+- **数据目录与旧版共用** `%APPDATA%\DevDeck`。1.0 之前的 Electron 版把 Chromium 缓存留在同一个目录，现在还在占地方且没有代码读它；启动时会往诊断日志里报一次清单，可以手动删。
+- **安装包没有签名**。首次运行 SmartScreen 会拦（「更多信息 → 仍要运行」）。
 
 ## 目录结构
 
