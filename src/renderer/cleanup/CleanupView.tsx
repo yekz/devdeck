@@ -10,15 +10,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { dataDir, homeDir, localDataDir, tempDir } from '@tauri-apps/api/path';
 import { api } from '../api';
-import { cleanupApi } from './api';
+import { cleanupApi, newRunId } from './api';
 import type {
+  CleanupDone,
   CleanupEntry,
   CleanupGroup,
   CleanupHarness,
   CleanupKind,
   CleanupLogMeta,
+  CleanupProgress,
   CleanupScan,
   CleanupSettings,
+  ProgressView,
 } from './types';
 import VolumeMap from './VolumeMap';
 import './cleanup.css';
@@ -309,6 +312,13 @@ export default function CleanupView() {
   const [logLoading, setLogLoading] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** 后端广播的实时进度：后台自动清理时 busy 为空，但这里照样有值 */
+  const [progressView, setProgressView] = useState<ProgressView | null>(null);
+  /** 清理完成后的一条结果条：本次释放了多少（清理后台账已重扫，可释放量是清理后的真实值） */
+  const [lastResult, setLastResult] = useState<{ bytes: number; files: number; trigger: string } | null>(null);
+  /** 自己点「扫描/清理」时记下 runId：这些轮次的台账由 invoke 返回值更新，
+   *  done 事件只负责刷日志；而后台定时器发起的轮次没有登记，done 要负责更新台账。 */
+  const ownRuns = useRef<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [samplesOpen, setSamplesOpen] = useState<Record<string, boolean>>({});
@@ -323,6 +333,11 @@ export default function CleanupView() {
   const busyRef = useRef(false);
   const logSeq = useRef(0);
   const sideDrag = useRef(false);
+  // 事件回调里要读到「当前」保留天/需确认勾选，用 ref 避免监听器反复重订阅
+  const keepDaysRef = useRef(keepDays);
+  keepDaysRef.current = keepDays;
+  const includeConfirmRef = useRef(includeConfirm);
+  includeConfirmRef.current = includeConfirm;
 
   const refreshLogs = useCallback(async (): Promise<CleanupLogMeta[]> => {
     try {
@@ -461,6 +476,13 @@ export default function CleanupView() {
     setSelectedId(pickDefault(rows));
   }, [rows, selectedId]);
 
+  // 换一行时把明细的临时视图复位，免得上一行选的分类/段带到下一行。
+  // 重扫不会改 selectedId，所以不会打断正在看的清理明细。
+  useEffect(() => {
+    setDetailKind('all');
+    setDetailPart('clean');
+  }, [selectedId]);
+
   /** 待确认体积只统计「默认不清理」的部分，绝不并进可释放大数 */
   const confirmStats = useMemo(() => {
     let count = 0;
@@ -474,6 +496,10 @@ export default function CleanupView() {
     return { count, bytes: scan?.totals.confirm ?? 0, byHarness };
   }, [scan]);
 
+  /** 右侧明细的段内折叠：一屏之内用 tab 把低优先级内容收起来，不再三段长堆叠。 */
+  const [detailPart, setDetailPart] = useState<'clean' | 'keep' | 'probe'>('clean');
+  const [detailKind, setDetailKind] = useState<CleanupKind | 'all'>('all');
+
   const selPending = useMemo(() => (selected ? pendingHits(selected) : []), [selected]);
 
   const detailGroups = useMemo(() => {
@@ -482,6 +508,12 @@ export default function CleanupView() {
       (group): group is CleanupGroup => !!group && group.entries.length > 0,
     );
   }, [selected]);
+
+  /** 分类胶囊过滤后的组；重扫后 detailKind 可能指向已消失的分类，这里兜底不报错。 */
+  const visibleGroups = useMemo(
+    () => detailGroups.filter((group) => detailKind === 'all' || group.kind === detailKind),
+    [detailGroups, detailKind],
+  );
 
   const totalReleased = useMemo(
     () => logs.reduce((sum, meta) => sum + (meta.reclaim ?? 0), 0),
@@ -543,6 +575,87 @@ export default function CleanupView() {
     });
   }, []);
 
+  /** 一轮清理（手动 / 后台自动）结束后的收尾，两边共用：
+   *  1) 用 clean 结果里的「本次释放量」记一条结果条；
+   *  2) 重新扫一遍（dry-run）把台账刷新到**清理后的真实剩余量** ——
+   *     clean 结果的 totals.reclaim 是本轮删掉的量，不是剩余量，
+   *     直接贴上去会让「可释放」看起来跟没清一样，这正是那个 bug 的观感；
+   *  3) 刷新执行日志并读最新一条。 */
+  const finishClean = useCallback(
+    async (result: CleanupScan) => {
+      setLastResult({
+        bytes: result.totals?.reclaim ?? 0,
+        files: result.totals?.files ?? 0,
+        trigger: result.trigger || 'manual',
+      });
+      const list = await refreshLogs();
+      if (list[0]) void readLog(list[0].file);
+      try {
+        const after = await cleanupApi.scan(
+          keepDaysRef.current,
+          undefined,
+          includeConfirmRef.current,
+          `post-${newRunId()}`,
+        );
+        applyScan(after);
+      } catch {
+        // 重扫失败也不能把界面留在旧台账：至少用 clean 结果并回被清的行
+        mergeScan(result);
+      }
+    },
+    [applyScan, mergeScan, refreshLogs, readLog],
+  );
+
+  // 后端广播：逐行进度 → 进度条；一轮结束 → 刷新台账与日志。
+  // 后台定时器发起的自动清理不经过这里的 invoke，全靠这条事件把界面拉回最新 ——
+  // 这正是「清理后没有自动更新」的根因：以前只有 invoke 返回值会更新台账。
+  useEffect(() => {
+    const offProgress = cleanupApi.onProgress((p: CleanupProgress) => {
+      setProgressView((prev) => {
+        const same = !!prev && prev.runId === (p.runId ?? '');
+        // 最近几条不同的路径做成一条会滚动的「当前动作」流水
+        const recent = p.path
+          ? [p.path, ...(same ? prev.recent : [])].filter((v, i, a) => a.indexOf(v) === i).slice(0, 3)
+          : same
+            ? prev.recent
+            : [];
+        return {
+          runId: p.runId ?? '',
+          action: p.action,
+          trigger: p.trigger,
+          phase: p.phase,
+          harness: p.harness || '',
+          percent: Math.max(0, Math.min(100, Math.round(p.percent ?? 0))),
+          bytes: p.bytes ?? 0,
+          files: p.files ?? 0,
+          elapsed: p.elapsed ?? 0,
+          path: p.path || '',
+          recent,
+        };
+      });
+    });
+
+    const offDone = cleanupApi.onDone((d: CleanupDone) => {
+      setProgressView(null);
+      const mine = ownRuns.current.delete(d.runId);
+      // 我点的那轮：台账/重扫由 runClean 自己收尾，done 不再插手，避免重复。
+      // 后台定时器发起的自动清理：没有 invoke，全靠这里把界面拉回最新 ——
+      // 这正是「清理后没有自动更新」的根因。
+      if (!mine) {
+        if (d.action === 'clean') void finishClean(d.result);
+        else {
+          applyScan(d.result);
+          void refreshLogs();
+        }
+      }
+    });
+
+    return () => {
+      offProgress();
+      offDone();
+    };
+  }, [applyScan, finishClean, refreshLogs]);
+
   /** 声明路径（~\、%APPDATA%\）先换成绝对路径，open_path 只认后者。 */
   const openPath = useCallback(async (raw: string) => {
     try {
@@ -558,8 +671,10 @@ export default function CleanupView() {
     busyRef.current = true;
     setBusy('scan');
     setError(null);
+    const runId = newRunId();
+    ownRuns.current.add(runId);
     try {
-      applyScan(await cleanupApi.scan(keepDays, undefined, includeConfirm));
+      applyScan(await cleanupApi.scan(keepDays, undefined, includeConfirm, runId));
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -574,17 +689,14 @@ export default function CleanupView() {
     setBusy(only ? 'one' : 'clean');
     setBusyId(only ?? null);
     setError(null);
+    const runId = newRunId();
+    ownRuns.current.add(runId);
     try {
-      const result = await cleanupApi.clean(keepDays, only, includeConfirm);
-      // 单条清理只回被清的那一行，要并回台账；整表清理直接采用引擎返回的 totals
-      if (only) mergeScan(result);
-      else applyScan(result);
-      const list = await refreshLogs();
-      // 优先读刚写下的那份；引擎只返回名字时用 basename 对一下
-      const fresh = result.logPath ? basename(result.logPath) : null;
-      const newest = fresh ? list.find((meta) => meta.file === fresh || meta.file === result.logPath) : list[0];
-      if (newest) void readLog(newest.file);
-      else if (list[0]) void readLog(list[0].file);
+      const result = await cleanupApi.clean(keepDays, only, includeConfirm, 'manual', runId);
+      // 和后台自动清理共用同一套收尾：记「本次释放」+ 重扫到清理后的真实剩余量 + 刷日志。
+      // 以前这里直接 applyScan(cleanResult)，而它的 totals.reclaim 是「刚删掉的量」，
+      // 贴上去后「可释放」几乎不变，看起来就跟没更新一样。
+      await finishClean(result);
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -796,11 +908,64 @@ export default function CleanupView() {
         </div>
       </div>
 
+      {/* 实时进度：工具条下方一条全宽横条。扫描 / 手动清理 / 后台自动清理都靠
+          后端广播的 progress 事件驱动，进度条不再依赖 invoke 何时返回。 */}
+      {progressView ? (
+        <div className="cln-prog" role="status" aria-live="polite">
+          <div className="cln-prog-top">
+            <span className="cln-prog-tag">
+              {progressView.action === 'scan'
+                ? '正在扫描'
+                : progressView.trigger === 'auto'
+                  ? '自动清理中'
+                  : '正在清理'}
+            </span>
+            <b className="cln-prog-harness" title={progressView.harness}>
+              {progressView.harness || '准备中'}
+            </b>
+            <span className="cln-prog-sp" />
+            <span className="cln-prog-nums">
+              {formatBytes(progressView.bytes)} · {fmtInt(progressView.files)} 文件 ·{' '}
+              {(progressView.elapsed / 1000).toFixed(1)}s
+            </span>
+            <b className="cln-prog-pct">{progressView.percent}%</b>
+          </div>
+          <div className="cln-prog-track">
+            <i className="cln-prog-fill" style={{ width: `${progressView.percent}%` }} />
+          </div>
+          <div className="cln-prog-path" title={progressView.path}>
+            {progressView.phase === 'plan' ? '分析目录…' : progressView.path ? '正在删除：' : '整理中…'}
+            {progressView.phase === 'delete' && progressView.path ? (
+              <span className="cln-prog-path-txt">
+                <PathText path={progressView.path} />
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {error ? (
         <div className="cln-notice bad">
           <b>失败</b>
           <span>{error}</span>
           <button type="button" className="cln-link" onClick={() => setError(null)}>
+            关闭
+          </button>
+        </div>
+      ) : null}
+
+      {/* 刚清完的一轮给一条结果条：本次真正释放了多少。
+          大号「可释放」已经重扫成清理后的剩余量，这条负责回答「刚才那一下清掉了啥」。 */}
+      {lastResult && !progressView ? (
+        <div className="cln-result" role="status">
+          <span className="cln-result-tag">
+            {lastResult.trigger === 'auto' ? '自动清理完成' : '清理完成'}
+          </span>
+          <b>本次释放 {formatBytes(lastResult.bytes)}</b>
+          <span className="cln-result-sub">
+            {fmtInt(lastResult.files)} 文件 · 台账已刷新为清理后的剩余量
+          </span>
+          <button type="button" className="cln-link" onClick={() => setLastResult(null)}>
             关闭
           </button>
         </div>
@@ -1045,37 +1210,131 @@ export default function CleanupView() {
             </>
           ) : selected ? (
             <>
-              <div className="cln-side-h">
-                <b>{selected.name.toUpperCase()} · 明细</b>
-                <span>
-                  {selectedEntries} 条 · {formatBytes(selected.reclaim)}
-                </span>
+              {/* 明细的视觉焦点：这个 harness 占整页可释放量的份额，一条占比条 + 大数字，
+                  下面才是逐条路径。以前三段平铺、没有主次，现在一眼先看到「它有多重」。 */}
+              <div className={`cln-dhero${selPending.length > 0 ? ' cln-dhero-warn' : ''}`}>
+                <div className="cln-dhero-top">
+                  <span className="cln-dhero-tag">选中项</span>
+                  <span className="cln-dhero-name" title={selected.name}>
+                    {selected.name}
+                  </span>
+                  <span className="cln-dhero-share">
+                    {scan && scan.totals.reclaim > 0
+                      ? `${Math.round((selected.reclaim / scan.totals.reclaim) * 100)}%`
+                      : '—'}
+                  </span>
+                </div>
+                <div className="cln-dhero-fig">
+                  <b>{formatBytes(selected.reclaim)}</b>
+                  <span>可释放</span>
+                </div>
+                <div className="cln-dhero-track">
+                  <span
+                    className="cln-dhero-fill"
+                    style={{
+                      width: `${Math.min(100, Math.round((selected.reclaim / (maxReclaim || 1)) * 100))}%`,
+                    }}
+                  />
+                </div>
+                <div className="cln-dhero-stats">
+                  <span>
+                    <b>{fmtInt(selected.files)}</b> 文件
+                  </span>
+                  <span>
+                    <b>{fmtInt(selected.dirs)}</b> 目录
+                  </span>
+                  <span>
+                    <b>{selectedEntries}</b> 条路径
+                  </span>
+                  {selPending.length > 0 ? (
+                    <span className="cln-dhero-pend">
+                      <b>{selPending.length}</b> 需确认 · {formatBytes(selPending.reduce((sum, e) => sum + e.confirmBytes, 0))}
+                    </span>
+                  ) : null}
+                </div>
+                {selPending.length > 0 ? (
+                  <div className="cln-gate-note">需确认项默认不清理，勾选工具条「含需确认项」后才会一并删除</div>
+                ) : null}
               </div>
-              <div className="cln-side-body">
+
+              {/* 段内 tab：把低优先级的保留/检测收起来，清理明细始终在首屏 */}
+              <div className="cln-dtabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailPart === 'clean'}
+                  className={detailPart === 'clean' ? 'cln-dtab cln-dtab-on' : 'cln-dtab'}
+                  onClick={() => setDetailPart('clean')}
+                >
+                  清理明细 <i>{selectedEntries}</i>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailPart === 'keep'}
+                  className={detailPart === 'keep' ? 'cln-dtab cln-dtab-on' : 'cln-dtab'}
+                  onClick={() => setDetailPart('keep')}
+                >
+                  保留项 <i>{selected.keep.length}</i>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailPart === 'probe'}
+                  className={detailPart === 'probe' ? 'cln-dtab cln-dtab-on' : 'cln-dtab'}
+                  onClick={() => setDetailPart('probe')}
+                >
+                  检测 <i>{selected.probes.length}</i>
+                </button>
+              </div>
+
+              <div className={`cln-side-body cln-side-body-${detailPart}`}>
                 {selected.status === 'missing' ? (
-                  <div className="cln-note">
+                  <div className="cln-note cln-dhint">
                     未发现安装：这个 harness 只展示检测路径，没有可删除的目录。
                   </div>
                 ) : null}
-                {selPending.length > 0 ? (
-                  <div className="cln-warn">
-                    <b>需你确认</b>
-                    <span>
-                      {selPending.length} 条路径（
-                      {formatBytes(selPending.reduce((sum, entry) => sum + entry.confirmBytes, 0))}
-                      ）默认不清理；勾选工具条「包含需确认项」后才会一并删除，先核对路径。
-                    </span>
-                  </div>
-                ) : null}
 
-                <div className="cln-pane">
+                {/* 分类胶囊：既是过滤也是体量对比，选中态反白，宽条按占比铺底 */}
+                <div className="cln-filters">
+                  <button
+                    type="button"
+                    className={`cln-chip${detailKind === 'all' ? ' cln-chip-on' : ''}`}
+                    onClick={() => setDetailKind('all')}
+                  >
+                    全部 <i>{detailGroups.length}</i>
+                  </button>
+                  {detailGroups.map((group) => (
+                    <button
+                      key={group.kind}
+                      type="button"
+                      className={`cln-chip${detailKind === group.kind ? ' cln-chip-on' : ''}`}
+                      onClick={() => setDetailKind(group.kind)}
+                    >
+                      <span
+                        className="cln-chip-bar"
+                        style={{
+                          width: `${Math.max(6, Math.round((group.reclaim / (selected.reclaim || 1)) * 100))}%`,
+                        }}
+                      />
+                      <span className="cln-chip-tx">{KIND_LABEL[group.kind]}</span>
+                      <b>{formatBytes(group.reclaim)}</b>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="cln-pane cln-pane-clean">
                   <div className="cln-pt">
                     将被清理{scan ? `（修改时间早于 ${fmtStamp(scan.cutoff)}）` : ''}
                   </div>
-                  {detailGroups.length === 0 ? (
-                    <div className="cln-none">没有到期的日志 / 缓存 / 临时文件。</div>
+                  {visibleGroups.length === 0 ? (
+                    <div className="cln-none">
+                      {detailGroups.length === 0
+                        ? '没有到期的日志 / 缓存 / 临时文件。'
+                        : '这一类当前没有到期的路径。'}
+                    </div>
                   ) : (
-                    detailGroups.map((group) => (
+                    visibleGroups.map((group) => (
                       <div className="cln-kblock" key={group.kind}>
                         <div className="cln-kind">
                           <span>{KIND_LABEL[group.kind]}</span>
@@ -1154,7 +1413,7 @@ export default function CleanupView() {
                   )}
                 </div>
 
-                <div className="cln-pane">
+                <div className="cln-pane cln-pane-keep">
                   <div className="cln-pt">保留项与理由</div>
                   {selected.keep.length === 0 ? (
                     <div className="cln-none">这个 harness 没有登记保留项。</div>
@@ -1180,7 +1439,7 @@ export default function CleanupView() {
                   )}
                 </div>
 
-                <div className="cln-pane cln-pane-last">
+                <div className="cln-pane cln-pane-probe cln-pane-last">
                   <div className="cln-pt">
                     检测路径（判定为
                     {selected.status === 'missing'
