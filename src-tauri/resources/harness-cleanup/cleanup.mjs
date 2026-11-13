@@ -488,11 +488,30 @@ function planEntry(entry, cutoff, rules, keepKeys) {
   return done(true);
 }
 
+// ── 进度 ────────────────────────────────────────────────────────────────────
+/**
+ * stdout 只留最后那行结果 JSON（Rust 侧解析），进度一律走 stderr：
+ * 每行一个 {type:"progress",...}，Rust 逐行读出来转成前端事件。
+ * 清理 7 GB / 8 万文件要几十秒，没有这串东西界面就是死的。
+ */
+let lastTick = 0;
+function progress(payload, force = false) {
+  const now = Date.now();
+  if (!force && now - lastTick < 100) return;
+  lastTick = now;
+  try {
+    process.stderr.write(JSON.stringify({ type: 'progress', ...payload }) + '\n');
+  } catch {
+    /* 进度丢了不影响清理本身 */
+  }
+}
+
 // ── 扫描 / 清理 ─────────────────────────────────────────────────────────────
-function applyUnits(units, apply, keepKeys) {
+function applyUnits(units, apply, keepKeys, onTick) {
   let removed = 0;
   let reclaim = 0;
   const failed = [];
+  let tick = 0;
   for (const u of units) {
     if (isKept(u.path, keepKeys)) {
       failed.push({ path: display(u.path), error: '保留项，已跳过' });
@@ -505,16 +524,19 @@ function applyUnits(units, apply, keepKeys) {
     if (!apply) {
       removed++;
       reclaim += u.bytes;
-      continue;
+    } else {
+      try {
+        fs.rmSync(lp(u.path), { recursive: true, force: true, maxRetries: 2 });
+        removed++;
+        reclaim += u.bytes;
+      } catch (err) {
+        failed.push({ path: display(u.path), error: String(err && err.message ? err.message : err) });
+      }
     }
-    try {
-      fs.rmSync(lp(u.path), { recursive: true, force: true, maxRetries: 2 });
-      removed++;
-      reclaim += u.bytes;
-    } catch (err) {
-      failed.push({ path: display(u.path), error: String(err && err.message ? err.message : err) });
-    }
+    // 每 128 项汇报一次：单个目录里可能压着上万文件，只在 entry 边界汇报会长时间不动
+    if (onTick && (++tick & 0x7f) === 0) onTick(removed, reclaim, u.path);
   }
+  if (onTick) onTick(removed, reclaim, null);
   return { removed, reclaim, failed };
 }
 
@@ -522,6 +544,7 @@ function run(opts) {
   const rules = JSON.parse(fs.readFileSync(RULES_PATH, 'utf8'));
   const keepDays = opts.keepDays;
   const now = new Date();
+  const startedAt = Date.now();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const cutoffMs = startOfToday - (keepDays - 1) * 86400000;
   const apply = opts.action === 'clean' && !opts.dryRun;
@@ -532,10 +555,38 @@ function run(opts) {
   const allFailed = [];
   const logLines = [];
 
-  for (const h of rules.harnesses) {
-    if (opts.only && h.id !== opts.only) continue;
-    // 只在对应系统上才会出现的 harness（比如 mac 的 ~/Library/Logs 项）
-    if (Array.isArray(h.os) && !h.os.includes(PLATFORM)) continue;
+  const harnesses = rules.harnesses.filter((h) => {
+    if (opts.only && h.id !== opts.only) return false;
+    if (Array.isArray(h.os) && !h.os.includes(PLATFORM)) return false;
+    return true;
+  });
+  const totalHarnesses = harnesses.length || 1;
+  let doneHarnesses = 0;
+  let doneBytes = 0;
+  let doneFiles = 0;
+
+  const emitProgress = (payload, force) =>
+    progress(
+      {
+        phase: payload.phase,
+        action: opts.action,
+        trigger: opts.trigger,
+        harness: payload.harness,
+        index: doneHarnesses,
+        total: totalHarnesses,
+        bytes: doneBytes,
+        files: doneFiles,
+        harnessBytes: payload.harnessBytes || 0,
+        harnessTotal: payload.harnessTotal || 0,
+        path: payload.path || '',
+        elapsed: Date.now() - startedAt,
+        // 总进度按 harness 均分：扫描阶段不知道总量，只能这么给一条单调的尺子
+        percent: Math.min(100, Math.round(((doneHarnesses + (payload.fraction || 0)) / totalHarnesses) * 100)),
+      },
+      force,
+    );
+
+  for (const h of harnesses) {
     const probes = (h.probes || []).map((p) => ({ path: display(expand(p)), exists: !!statSafe(expand(p)) }));
     const installed = probes.some((p) => p.exists);
     const groups = [];
@@ -548,38 +599,74 @@ function run(opts) {
       return { path: display(k.abs), bytes, why: k.why };
     });
 
-    let harnessReclaim = 0;
-    let harnessFiles = 0;
-    let harnessDirs = 0;
-    let harnessConfirm = 0;
-
+    // 先把这个 harness 的所有 entry 都规划出来（这一步才扫盘），
+    // 拿到准确的总字节数之后再去删 —— 否则进度条没有分母，只能空转。
+    emitProgress({ phase: 'plan', harness: h.name, harnessTotal: 0 }, true);
+    const planned = [];
     for (const entry of h.entries || []) {
       if (Array.isArray(entry.os) && !entry.os.includes(PLATFORM)) continue;
       const kind = entry.kind || 'log';
       const risk = entry.risk || 'safe';
       const { units, scan, missing, localKeep } = planEntry(entry, cutoffMs, rules, keepKeys);
-      const allBytes = units.reduce((a, u) => a + u.bytes, 0);
-      const allFiles = units.reduce((a, u) => a + u.files, 0);
-      const dirs = units.filter((u) => u.kind === 'dir').length;
-
       if (missing) continue;
-
-      // risk=confirm 的条目（比如夸克的 remote_resource_cache）默认不碰，
-      // 只在界面上标出来，等用户明确勾了「包含需确认项」再清。
       const skipped = risk === 'confirm' && !opts.includeConfirm;
       const effective = skipped ? [] : units;
-      const bytes = skipped ? 0 : allBytes;
-      const files = skipped ? 0 : allFiles;
+      planned.push({
+        entry,
+        kind,
+        risk,
+        scan,
+        localKeep,
+        skipped,
+        units,
+        effective,
+        bytes: skipped ? 0 : units.reduce((a, u) => a + u.bytes, 0),
+        files: skipped ? 0 : units.reduce((a, u) => a + u.files, 0),
+        dirs: units.filter((u) => u.kind === 'dir').length,
+        allBytes: units.reduce((a, u) => a + u.bytes, 0),
+      });
+    }
+
+    const harnessTotal = planned.reduce((a, p) => a + p.bytes, 0);
+    let harnessDone = 0;
+    let harnessDoneFiles = 0;
+    emitProgress({ phase: 'delete', harness: h.name, harnessTotal, harnessBytes: 0 }, true);
+
+    let harnessReclaim = 0;
+    let harnessFiles = 0;
+    let harnessDirs = 0;
+    let harnessConfirm = 0;
+
+    for (const p of planned) {
+      const { entry, kind, risk, scan, localKeep, skipped, units, effective } = p;
+      const bytes = p.bytes;
+      const files = p.files;
+      const dirs = p.dirs;
 
       if (scan.truncated) truncated = true;
-      const res = applyUnits(effective, apply, localKeep);
+      // applyUnits 的 onTick 只报「本 entry 内」的累计值；要叠加上前面各 entry
+      // 已经跑掉的量，否则跨 entry 时 harnessDone 被重置、进度条会往回跳。
+      const entryBase = harnessDone;
+      const entryBaseFiles = harnessDoneFiles;
+      const res = applyUnits(effective, apply, localKeep, (removedCount, reclaim, lastPath) => {
+        harnessDone = entryBase + reclaim;
+        harnessDoneFiles = entryBaseFiles + removedCount;
+        emitProgress({
+          phase: 'delete',
+          harness: h.name,
+          harnessTotal,
+          harnessBytes: harnessDone,
+          fraction: harnessTotal > 0 ? harnessDone / harnessTotal : 0,
+          path: lastPath ? display(lastPath) : '',
+        });
+      });
       if (apply) {
         for (const f of res.failed) allFailed.push(f);
         for (const u of effective) {
           logLines.push(`${fmtClock(new Date())}\trm\t${u.files}\t${u.bytes}\t${display(u.path)}`);
         }
       }
-      harnessConfirm += skipped ? allBytes : 0;
+      harnessConfirm += skipped ? p.allBytes : 0;
       harnessReclaim += res.reclaim;
       harnessFiles += files;
       harnessDirs += dirs;
@@ -607,7 +694,7 @@ function run(opts) {
         files,
         dirs,
         bytes,
-        confirmBytes: skipped ? allBytes : 0,
+        confirmBytes: skipped ? p.allBytes : 0,
         pending: skipped,
         units: units.length,
         scanBytes: scan.bytes,
@@ -617,6 +704,9 @@ function run(opts) {
         samples: units.length > 1 ? samples : [],
       });
     }
+
+    doneBytes += harnessDone;
+    doneFiles += harnessDoneFiles;
 
     totals.reclaim += harnessReclaim;
     totals.files += harnessFiles;
@@ -635,6 +725,9 @@ function run(opts) {
       groups: groups.sort((a, b) => b.reclaim - a.reclaim),
       keep: keepList.filter((k) => k.bytes > 0 || k.why),
     });
+
+    doneHarnesses += 1;
+    emitProgress({ phase: 'delete', harness: h.name, harnessTotal, harnessBytes: harnessDone }, true);
   }
 
   const result = {
