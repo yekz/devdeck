@@ -112,7 +112,7 @@ DevDeck.exe (Rust)                      resources/harness-cleanup/   ← 随安�
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 规则 | `scripts/harness-cleanup/harness-rules.json` | 16 个 harness 的路径/模式/保留项，加 harness 只改这里 |
+| 规则 | `scripts/harness-cleanup/harness-rules.json` | harness 的路径/模式/保留项（v6 共 40 个），加 harness 只改这里 |
 | 引擎 | `scripts/harness-cleanup/cleanup.mjs` | 扫盘、判定、删除、写日志（唯一动磁盘的地方） |
 | 打包 | `scripts/build-harness-cleanup.mjs` → `src-tauri/resources/harness-cleanup/` | prebuild/predev 自动同步 |
 | 后端 | `src-tauri/src/harness.rs` | spawn 引擎、解析 JSON、设置、日志索引、03:00 调度线程 |
@@ -202,6 +202,10 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 
 `PLATFORM` 已有 `linux` 分支：`{appdata}` 回落 `~/AppData/Roaming` 之类并不正确，需要给 Linux 补 `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `XDG_STATE_HOME` 三行，规则条目再加一套 `os: ["linux"]`。目前不承诺 Linux。
 
+## 12.4 规则 v4（2026-11-12）
+
+v4 是一次「把深度调查的结论落地」的版本：`keep` 真正生效（此前只写进 JSON 给界面看，删除时完全不看，靠 `PROTECTED_EXT` 兜底）、去掉三条重复条目、豆包/DSH Desktop/Codex 的 macOS 路径补齐、体积改用 `st_blocks`、遍历截断不再静默。详见 §18。
+
 ## 13. 规则 v2（2026-11-11 晚）
 
 用户把功能收窄成「只清 harness 自己一直膨胀的日志类数据」，据此重写 `harness-rules.json`：
@@ -216,7 +220,7 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 ## 14. 加新 harness 的步骤
 
 1. 在 `scripts/harness-cleanup/harness-rules.json` 的 `harnesses` 里加一条：`{id, name, probes[], entries[], keep[]}`。
-2. `probes` 写 1-3 个能证明「装了没有」的路径（用令牌）；`entries` 写日志/缓存目录，选 `mode`：`entries`（按子项 mtime 整项删）、`files`（删目录里的旧文件）、`cache`（清空内容留目录）、`cache-scan`（按 `cacheDirNames` 找缓存目录，`depth` 控制层数）、`logs-scan`（先找 `logs` 目录再按子项判定）、`temp`（按 `tempPatterns` 白名单）。
+2. `probes` 写 1-3 个能证明「装了没有」的路径（用令牌）；`entries` 写日志/缓存目录，选 `mode`：`entries`（按子项 mtime 整项删）、`files`（删目录里的旧文件）、`cache`（清空内容留目录）、`cache-scan`（按 `cacheDirNames` 找缓存目录，`depth` 控制层数）、`logs-scan`（先找 `logs` 目录再按子项判定）、`updater-scan`（只挑更新包缓存子目录，见 §17）、`temp`（按 `tempPatterns` 白名单）。
 3. 拿不准就先跑 `node scripts/harness-cleanup/cleanup.mjs --scan --keep-days 3 --only <id>`，看它统计出来的路径和体积对不对，再决定要不要删。
 4. `keep` 里写清哪些是状态库（`.sqlite` / `.vscdb` / LevelDB 目录），界面上会显示「保留项与理由」。
 
@@ -227,11 +231,125 @@ npx vite --port 5280          # 然后开 http://localhost:5280/cleanup/preview.
 - Windows：`%APPDATA%\DevDeck\harness-cleanup\`
 - macOS：`~/Library/Application Support/DevDeck/harness-cleanup/`
 
-所以改规则、改脚本不用重新打包安装：改完下一次扫描/清理就生效。安装目录那份保持只读，升级安装时会被覆盖，用户目录那份不会被覆盖（只在文件缺失时才复制）。
+所以改规则、改脚本不用重新打包安装：改完下一次扫描/清理就生效。安装目录那份保持只读，升级安装时会被覆盖。
 
-## 16. 界面第二批（同一天）
+**v3 起用户目录那份也会随版本更新**：以前是「文件存在就整个跳过」，结果发版新增的规则永远到不了老用户（用户目录那份在 `script_candidates()` 里排第一，会把打包的新版挡住）。现在分两种：
 
-- **体积地图**（方向 B 定稿）：台账上方一排块，面积 ∝ 可释放体积，按体积降序；最大块红色、中块 ink、占比 < 3% 的并成「其余 N 项」。点一块就在右栏看明细。
-- **行内对比条**：台账「可释放」列下加一道横条，以最大那一行为满格，纯 ink，悬停给出「占最大项百分比 + 日志/缓存/临时构成」。
-- **设置分三个二级 tab**：服务（扫描根目录/深度/Podman/探活/自启动/自愈）、清理（保留天数/每日自动/时间/上次执行/日志目录/脚本目录）、通用（外观/快捷键/应用）。清理 tab 与清理面板共用同一份 `cleanup-settings.json`。
-- 清理面板：单条清理后按 id 合并回整张表（不再塌成一行）；台账行不再显示目录，明细里的路径整行可点（先按 `homeDir/dataDir/localDataDir/tempDir` 展开 `~`、`%APPDATA%` 再交给 `open_path`，因为后者不展开环境变量）；左右两栏可拖拽（260–560，宽度记在 localStorage）；切换模块不再改窗口尺寸。
+- `cleanup.mjs`（引擎）每次启动都以打包版本为准覆盖 —— 引擎必须和规则配套，否则新规则可能落到不认识的 `mode` 上；
+- `harness-rules.json` 只在打包版本的 `version` 更大时覆盖（`copy_if_changed` 先比内容，一样就不写盘）。用户手改过规则的，把 `version` 往上加就不会被覆盖。
+
+## 17. 规则 v3：安装包与旧版本（2026-11-12）
+
+深度调查（见 §18）发现两件事：**`{caches}` 一个 entry 都没用上**（`~/Library/Caches` 在这台机器 7.7 GB，100 % 漏扫），以及**下载完的更新安装包从来没被清过**（18 个 `.dmg`/`.pkg`/`.zip` 合计 4.74 GiB）。
+
+据此加了一个 harness `installers`（「安装包与旧版本」）和一个新判定模式：
+
+- **`updater-scan`**：扫根目录的子目录，只把「明显是更新缓存」的挑出来整项当单元 —— 名字以 `-updater` / `.ShipIt` 结尾，或根下躺着 `update.zip` / `update-info.json` / `current.blockmap` 的（Trae CN 就是这种，名字没规律）。整项如果最近还有文件在保留窗口内就**不碰**，避免删掉正在下载/正在装的升级。
+- 登记了三条：`{caches}`（mac）、`{appdata}/Caches`（mac）、`{localappdata}`（win）；外加 Qoder 两个 `updates/vN` 目录（`entries` 模式）。
+- 实测这台机器上立即可清 **1.21 GiB**（qoder-cn-updater 657 MB、tradingview 210 MB、tongyi 187 MB、cron-web 126 MB、notion 100 MB、canva 12 MB），`@deepseek-aidsh-desktop-updater` 692 MB 和 `Trae CN` 1.2 GB 因为当天刚下过被保留窗口挡住 —— 这是预期行为，过几天就进可清列表。
+
+刻意**没有**加进去的（属 §18 的 RISKY 档）：`~/Downloads` 里的安装包、`~/Library/Caches` 整体、`~/Library/Logs` 整体、`~/Library/Containers`、CrashReporter、Chrome/Safari 缓存。它们不是某个 app 的可再生缓存，清错了没法凭规则恢复。
+
+## 18. 深度调查结论（2026-11-12，macOS 27.3 arm64 实测）
+
+覆盖缺口（每条都 100 % 未扫）：
+
+| 位置 | 实测体积 | 说明 |
+| --- | --- | --- |
+| `~/Library/Caches` | 7.7 GiB | `{caches}` 令牌定义了但零 entry 使用 → v3 已接 |
+| electron-updater `*-updater` / `*/Caches/*-updater` | ~2.4 GiB | 下载完的更新包 → v3 已接 |
+| Squirrel `*.ShipIt` | 6.7 MB～1.5 GB | 解包出来的新 .app → v3 已接 |
+| `~/Downloads` 的 .dmg/.pkg/.zip | 1.1 GiB | RISKY，不做自动清理 |
+| `~/.npm`、`~/Library/Caches/Cypress`、`pnpm`、`node-gyp` | ~1.8 GiB | 共享开发缓存，删了要重下，不做 |
+
+### v4 落地了什么（2026-11-12）
+
+调查结论不是只写在这里 —— 下面这些已经改进规则/引擎：
+
+| 发现 | 处置 |
+| --- | --- |
+| `keep` 只写进 JSON、删除时完全不看（**真·数据丢失风险**，例如 QoderCN 的 2.7 GB `main.sqlite` 只靠 `PROTECTED_EXT` 挡着） | 生效：`walk` 跳过保留项、`entries` 模式遇到目录内压着保留项就整项不动、`applyUnits` 再拦一道。语义是「keep 只挡顺带扫到的旁支」——规则显式点名一条落在保留目录里的条目（如 `~/.zcode/cli/plugins/cache`）照样执行 |
+| 三条重复条目（Trae CN / OpenCode / 千问的 logs 各登记了「无约束 + mac-only」两份） | 删掉 mac-only 那份（`{appdata}` 在 mac 上本来就指向 Application Support，无约束那条已经覆盖） |
+| 豆包 4 条 `{localappdata}/Doubao/User Data/...` 在 mac 上指向不存在的目录 | 标成 `os:["win"]`；mac 补 `cache-scan {appdata}/Doubao`（GPU 缓存）+ `gecko_cache` + `hot_fix`，并把 `Default` / `sandbox_runtime` 加进 keep。mac 上从 0 变成可清 436 MB |
+| DSH Desktop 唯一的缓存条目是 win-only，mac 上它自己 57 MB 缓存永远不清 | 补 `cache-scan {appdata}/@deepseek-ai/dsh-desktop`（无 os 限制，两端共用同一层） |
+| `{caches}` 令牌零使用 | 接上：installers harness（`updater-scan`）+ Codex 的 `{caches}/Codex` |
+| 体积用 `st_size` | 改 `st_blocks * 512`（Windows 仍用 size），和 `du` 对得上；可清总体积从 1.21 GB 变 1.27 GB |
+| 遍历超过 40 万文件静默截断 | 不再静默：`totals.truncated` + 每条 entry 的 `truncated` 都会报出来 |
+
+规则版本 3 → 4，harness 仍 23 个；本机可清从 **1.21 GB → 1.79 GB**。
+
+### 刻意没改的三处
+
+- **`entries` 模式的 newest-masking**（目录里只要有一个文件在保留窗口内就整项跳过）：这是模式本身的语义（不切碎跨天的会话），不是 bug。要「清掉活跃目录里的旧文件」就用 `files` 模式，它本来就是逐文件判定。
+- **`probes` 不参与清理过滤**：`probes` 只回答「装没装」。反过来用它会坏事 —— 卸载后留下的日志残留正是最该清的，按 probe 过滤等于永远不清。
+- **`risk: 'confirm'` 机制闲置**：机制在（`--include-confirm` + 界面「包含需确认项」），但当前没有规则值得让用户二次确认 —— 删的都是 app 自己可再生的缓存。
+
+### 引擎仍存的已知限制
+
+- 共享开发缓存（`~/.npm` 729 MB、`~/Library/Caches/Cypress` 642 MB、`pnpm` 311 MB、`node-gyp` 125 MB）没有纳入：它们不属于任何一个 harness，删了要重新下载，属于「你自己决定」而不是「顺手清掉」。要的话单独加一类 `dev-caches` 并默认需确认。
+- `~/Downloads` 里的安装包同理：风险太高，不做自动清理。
+- mac 上 `{appdata}` 与 `{localappdata}` 是同一个目录，`display()` 回显时统一写成 `{appdata}`，路径本身没错，只是看不出原本写的是哪个令牌。
+
+## 19. 规则 v5：常见应用全面审计（2026-11-12 第二轮，macOS 实测）
+
+按「这台电脑里常见的应用日志/缓存还有哪些能清」重新扫了一遍 `{appdata}`/`{caches}` 前几大目录，逐个核实结构与活跃度（`find -newermt` 计数），新增 14 个 mac-only harness：
+
+| harness | 清什么 | 实测 |
+|---|---|---|
+| lark 飞书 | `update`（更新包 1.8G）、`{caches}/LarkShell/aha` 内核缓存、GPU 着色器缓存；keep sdk_storage/sandbox_runtime/PC_Gadget | 2.43 GB |
+| wechatdevtools 微信开发者工具 | hash 目录里的 WeappCache/Vendor/ForeignPkgs/Plugin（含 255 MB 的 devtools dmg）；Partitions 为 confirm（含小程序调试会话） | 1.11 GB |
+| qianfan 千帆 | `log` 198 MB + Electron 缓存；lightsandbox 为 confirm | 258 MB + 544 MB confirm |
+| zspace | cache-scan + `logs` files（main.log 15 MB 这类） | 468 MB |
+| bilibili | cache-scan；keep resource/databases | 249 MB |
+| gitkraken | `versions` 历史版本（4 份 ×45 MB），符号链接在用的那份自动保护 | 135 MB（3 份） |
+| googleupdater | 只点名 `crx_cache`（整目录 entries 会被活跃的 updater.log 屏蔽；files 会误删 prefs.json） | 292 MB |
+| homebrew | `{caches}/Homebrew/downloads`（bottle tar.gz + manifest） | 335 MB |
+| wetype 微信输入法 | `DictUpdate` 词库更新包；keep userDict | 173 MB |
+| adunamis | Adobe 遥测 GUID 队列 | 205 MB |
+| xmpclient | pending 里的旧安装包 zip | 164 MB |
+| baidunetdisk | cache-scan | 25 MB |
+| pcsuite | `log` entries | 28 MB |
+| devcaches | 共享开发缓存（uv archive-v0 1.1 GB、npm _cacache 333 MB、node-llama-cpp models 318 MB、chrome-devtools-mcp 213 MB、node-gyp 125 MB、Adobe CCX 151 MB、Squeezer node 141 MB、pnpm、Cypress）——**全部 `risk:"confirm"`**，默认只展示不动手 | 2.4 GiB confirm |
+
+引擎配套改动：
+- `protectSymlinkTargets` 修正：链接可能不在被扫目录那一层（GitKraken 的 `gk-insiders` 在父目录），现在连父目录一起扫，并把目标及其各级祖先（到 root 为止）全部入集合。实测 4 个版本只剩 3 个历史版本，在用版本被保护。
+- `devcaches` 的 `files` 条目按真实结构定 depth（npm content-v2 是 4 层、uv archive-v0 直接 entries、pnpm v12 6 层）。
+
+刻意不碰的：`Quark`/`Chrome`/`Safari` 浏览器缓存（391 MB，删了丢登录态与离线页）、`~/Downloads`（1.1 GB，用户文件）、`~/Library/Containers`、`clash-verge` 的 geoip 库、`SketchUp` 整目录（同级有 .lic 授权文件，只 WebCache 一个名字没进通用 cacheDirNames，量小 47 MB 放弃）、微信开发者工具 Partitions 默认不删（2.5 GB 但含用户小程序调试数据，走 confirm）。
+
+规则版本 4 → 5，harness 23 → 37；本机 `--scan --keep-days 3`：**reclaim 1.79 GB → 7.72 GB，另有 2.88 GB confirm 项**。
+
+## 20. 规则 v6：Windows 本机审计补全（2026-11-14）
+
+v5 的 37 个 harness 里有 14 个是纯 `os:["mac"]`（飞书 / 微信开发者工具 / 千帆 / zspace / B站 / GitKraken / GoogleUpdater / Homebrew / 微信输入法 / Adobe 遥测 / 百度网盘 / 手机管家 / 共享开发缓存）——`probes` 多用 `{appdata}/X`，在 Windows 上目录也存在，所以界面显示「已安装」，但 `run()` 会跳过全部 mac entry，`reclaim=0`，纯空转。
+
+### 20.1 Windows 令牌陷阱（写规则前必须知道）
+
+`expand()` 在 Windows 上：`{appdata}`=%APPDATA%（Roaming）、`{localappdata}`=`{caches}`=`{logs}`=%LOCALAPPDATA%、`{home}`=%USERPROFILE%、`{temp}`=%TEMP%。所以 mac 规则里的 `{caches}/LarkShell`、`{logs}/WorkBuddy` 若只把 `os` 改成 `["win"]`，会指向 `%LOCALAPPDATA%\LarkShell`（多数不存在），而真实数据在 `%APPDATA%\LarkShell`。**不能批量把 os 改成 win**：`{appdata}/X` 型可直接放开，`{caches}/X`、`{logs}/X` 型必须重写或放弃。
+
+### 20.2 落地清单（只改 harness-rules.json，不动引擎）
+
+| 动作 | harness | 说明 |
+|---|---|---|
+| 放开 `os:["win","mac"]` | `zspace` | 现有 2 条 `{appdata}/zspace` 路径 Windows 天然正确；补 `Crashpad/reports` 窄 `files`；`keep` 加 `15609008651`（用户配置）与 `db`（账号状态库） |
+| 放开 `os:["win","mac"]` | `wechatdevtools` | 主缓存 + `Partitions`（仍 `risk:confirm`）。注意 `Partitions` 不能同时写进 `keep`：同一路径会让 `localKeep` 置空、且 `isKeptGlobal` 把整棵判保护，声明了可确认清理却永不生效 |
+| 放开 `os:["win","mac"]` | `lark` | 两个 shader 缓存；另补 `CodeCache`/`ShaderCache` 两条窄 `files`（`cacheDirNames` 里是「Code Cache」带空格，LarkShell 是 `CodeCache` 无空格，cache-scan 命中不了，窄路径比改全局白名单安全） |
+| 新增 `files` | `temp` | `{localappdata}/CrashDumps`（WER 转储，单文件按 mtime） |
+| 新增 `files` | `dsh` / `workbuddy` | 只点名 `{home}/.dsh/cache`、`{home}/.workbuddy/cache`，**绝不指向根**（根下有 `orchestrator.sqlite` / `sessions` / `projects` / `file-history`） |
+| 新增模式 | `tempPatterns` | 加 `dsh-subprocess-*`；绝不放宽成 `*`（`matchTemp` 是子项全名匹配，会把进行中的安装器一起删） |
+| 新 harness | `eagle` | `eagle-temp` 是缩略图/预览缓存但重建有成本 → `risk:confirm`；`keep` 保护 `Plugins`/`Storage` |
+| 新 harness | `quark` | `{localappdata}/Quark/User Data` 只走 `cache-scan depth:2`；**绝不对该目录用 `mode:files`**（History / Favicons / `quark_leveldb_storage` 不在保护名单，会丢浏览历史） |
+| 新 harness | `chromium` | `Chromium/User Data` 与 `Google/Chrome for Testing/User Data` 的 `cache-scan depth:1` + `Safe Browsing` 窄 `files`；不碰主 Chrome 用户数据 |
+
+### 20.3 刻意不碰（诱人但风险高）
+
+`%PROGRAMDATA%\Tencent`（1.1 GB，大量活跃 `.db` 且需管理员）、`.workbuddy` 根（3 GB 会话/项目状态）、`Quark/User Data/Default` 用 files、`ms-playwright` 整棵（已安装浏览器二进制）、`D3DSCache`（全 <3d，零收益）、`{temp}` 整目录或通配符、以及任何「按后缀在应用数据根递归」。
+
+### 20.4 验证
+
+- 规则版本 5 → 6，harness 37 → 40，Windows 生效 entry 63 → 81。
+- 用真实引擎导出**完整**计划删除单元（临时放开 `samples` 上限，零逻辑改动）：4526 个单元 / 1.38 GB，扫描状态库 / 会话 / 凭据 / 程序体等危险信号命中 **0 条**。
+- 全量 `--scan --keep-days 3`：`reclaim 877 MB → 2.05 GB`，`confirm 331 MB`（Eagle 等），`truncated=false`。增量来自规则覆盖变多，不是护栏放松。
+- `npm test`：Rust 116 / 0 failed，JS 23 / 23；`tsc --noEmit` = 0。
+
+规则改动理论上不需重编译 exe（`cleanup.mjs` 每次 `readFileSync(RULES_PATH)`，安装目录下 `resources/harness-cleanup/` 是运行时模板）；v6 随新安装包分发，便于用户直接拿到新规则。

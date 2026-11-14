@@ -341,10 +341,17 @@ pub fn mcp_info() -> McpInfo {
 fn mcp_server_path() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
     let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    // 安装态：<安装目录>\resources\mcp\server.cjs
-    let installed = dir.join("resources").join("mcp").join("server.cjs");
-    if installed.exists() {
-        return installed.display().to_string();
+    // 安装态：
+    // - Windows / Linux：<安装目录>/resources/mcp/server.cjs
+    // - macOS：DevDeck.app/Contents/Resources/resources/mcp/server.cjs
+    //   （可执行文件在 Contents/MacOS/ 下，资源在 Contents/Resources/ 下）
+    let candidates = [
+        dir.join("resources").join("mcp").join("server.cjs"),
+        dir.join("..").join("Resources").join("resources").join("mcp").join("server.cjs"),
+        dir.join("..").join("Resources").join("mcp").join("server.cjs"),
+    ];
+    if let Some(found) = candidates.iter().find(|p| p.exists()) {
+        return found.display().to_string();
     }
     // 开发态：仓库 dist/mcp/server.cjs
     let dev = dir
@@ -352,5 +359,5 @@ fn mcp_server_path() -> String {
         .map(|p| p.join("dist").join("mcp").join("server.cjs"))
         .find(|p| p.exists());
     dev.map(|p| p.display().to_string())
-        .unwrap_or_else(|| installed.display().to_string())
+        .unwrap_or_else(|| candidates[0].display().to_string())
 }

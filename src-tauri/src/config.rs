@@ -1,4 +1,7 @@
-//! 落盘：%APPDATA%\DevDeck\{config.json,runtimes.json,control.json}，全部原子写。
+//! 落盘：用户数据目录下的 DevDeck\{config.json,runtimes.json,control.json}，全部原子写。
+//! - Windows：`%APPDATA%\DevDeck`
+//! - macOS：`~/Library/Application Support/DevDeck`
+//! - Linux：`$XDG_DATA_HOME/DevDeck`（默认 `~/.local/share/DevDeck`）
 use crate::model::Settings;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -7,21 +10,42 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn user_data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
-        .unwrap_or_else(|| PathBuf::from("."));
+    let base = platform_data_dir();
     let dir = base.join("DevDeck");
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
+#[cfg(windows)]
+fn platform_data_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_data_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// 老版本（Electron 时期）留在同一个数据目录里的东西。
 ///
-/// 1.0 之前 DevDeck 是 Electron 应用，数据目录也是 `%APPDATA%\DevDeck`，
-/// 于是 Chromium 的缓存目录和现在的 config.json / logs 混在一起。这些目录白占几十到几百 MB，
-/// 而且没有任何代码会读它们。这里只负责**报出来**，不擅自删：用户可能有自己的判断，
-/// 而且真装了旧版本还在用的话，删了等于砸它的缓存。
+/// 1.0 之前 DevDeck 是 Electron 应用，数据目录也是 `%APPDATA%\DevDeck`（mac 是
+/// `~/Library/Application Support/DevDeck`），于是 Chromium 的缓存目录和现在的
+/// config.json / logs 混在一起。这些目录白占几十到几百 MB，而且没有任何代码会读它们。
+/// 这里只负责**报出来**，不擅自删：用户可能有自己的判断，而且真装了旧版本还在用的话，
+/// 删了等于砸它的缓存。
 pub const LEGACY_ELECTRON_ENTRIES: &[&str] = &[
     "Cache",
     "Code Cache",
@@ -203,6 +227,7 @@ mod tests {
         write_json(&file, &settings).unwrap();
         let back: Settings = read_json(&file).unwrap();
         assert_eq!(back.scan_depth, 3);
+        #[cfg(windows)]
         assert_eq!(back.podman.distro, "Ubuntu");
         assert!(!file.with_extension("tmp").exists());
     }
@@ -228,7 +253,8 @@ mod tests {
     fn defaults_are_sane() {
         let s = Settings::default();
         assert_eq!(s.scan_depth, 2);
-        assert!(s.podman.enabled);
+        assert_eq!(s.podman.enabled, !cfg!(target_os = "macos"), "macOS 默认不启用 Podman");
+        #[cfg(windows)]
         assert!(s.podman.rootful);
         assert!(s.ui.auto_start_on_launch);
         assert!(!s.ui.launch_at_login);

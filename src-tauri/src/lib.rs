@@ -1,4 +1,5 @@
-//! DevDeck：Windows 托盘里的开发服务面板（Tauri 2 版）。
+//! DevDeck：托盘里的开发服务面板（Tauri 2 版）。
+//! Windows 是任务栏右下角；macOS 是菜单栏图标（不占 Dock）。
 mod applog;
 mod cache;
 mod harness;
@@ -261,10 +262,23 @@ async fn pick_directory(app: AppHandle) -> Option<String> {
         .map(|p| p.to_string())
 }
 
+/// 「新增项目」第一步：扫出候选服务，先给用户勾选。
 #[tauri::command]
-async fn import_project_dir(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<ImportResult, String> {
+async fn preview_project_dir(dir: String) -> Result<crate::model::ImportPreview, String> {
+    importer::preview_project(std::path::Path::new(&dir))
+}
+
+/// 第二步：把用户勾选的服务写进 devdeck.json（services 为空＝全收）。
+#[tauri::command]
+async fn import_project_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir: String,
+    services: Option<Vec<String>>,
+) -> Result<ImportResult, String> {
     let path = std::path::PathBuf::from(&dir);
-    let result = importer::import_project(&path);
+    let ids = services.unwrap_or_default();
+    let result = importer::import_project_with(&path, &ids);
     if result.ok {
         let _ = add_scan_root(app.clone(), state, dir);
     }
@@ -287,7 +301,9 @@ fn open_service(app: AppHandle, state: State<'_, AppState>, id: String) {
             if let Ok(r) = state.reg.lock() {
                 if let Some(svc) = r.snapshot().groups.iter().flat_map(|g| g.services.clone()).find(|s| s.id == id) {
                     if let Some(path) = svc.project_path {
-                        let _ = app.opener().open_path(path, None::<&str>);
+                        if let Err(e) = proc::open_path(std::path::Path::new(&path)) {
+                            applog::log(&format!("打开项目目录失败：{e}"));
+                        }
                     }
                 }
             }
@@ -295,9 +311,10 @@ fn open_service(app: AppHandle, state: State<'_, AppState>, id: String) {
     }
 }
 
+/// 打开目录/文件；失败时把原因还给前端，别再静默吞掉（点了没反应）。
 #[tauri::command]
-fn open_path(app: AppHandle, path: String) {
-    let _ = app.opener().open_path(path, None::<&str>);
+fn open_path(path: String) -> Result<(), String> {
+    proc::open_path(std::path::Path::new(&path))
 }
 
 #[tauri::command]
@@ -307,7 +324,7 @@ fn open_url(app: AppHandle, url: String) {
 
 /// 打开某个服务落到磁盘的日志文件；文件还没生成（服务没跑过）就打开 logs 目录。
 #[tauri::command]
-fn open_log_file(app: AppHandle, id: String) {
+fn open_log_file(id: String) {
     let file = config::log_path(&id);
     let target = if file.exists() {
         file
@@ -316,7 +333,9 @@ fn open_log_file(app: AppHandle, id: String) {
         let _ = std::fs::create_dir_all(&dir);
         dir
     };
-    let _ = app.opener().open_path(target.to_string_lossy().to_string(), None::<&str>);
+    if let Err(e) = proc::open_path(&target) {
+        applog::log(&format!("打开日志失败：{e}"));
+    }
 }
 
 /// 面板宽度：窄 400（列表）、宽 724（右侧日志）。
@@ -400,52 +419,65 @@ fn store_window_state(window: &tauri::Window) {
     }
 }
 
+/// 当前屏幕的 (x, y, 宽, 高, 缩放)。注意显示器原点不一定是 (0,0)：
+/// 外接屏可以挂在主屏左边（负坐标）或上边，按 0 夹边界会把窗口挤到别的屏上。
+fn monitor_bounds(window: &tauri::WebviewWindow) -> (f64, f64, f64, f64, f64) {
+    match window.current_monitor().ok().flatten() {
+        Some(m) => {
+            let p = m.position();
+            let s = m.size();
+            (p.x as f64, p.y as f64, s.width as f64, s.height as f64, m.scale_factor())
+        }
+        None => (0.0, 0.0, 1920.0, 1080.0, 1.0),
+    }
+}
+
 /// 有记录就按记录摆回去（并夹进当前屏幕范围内），返回是否用上了记录。
 fn restore_window_state(window: &tauri::WebviewWindow) -> bool {
     let Some(state) = load_window_state() else {
         return false;
     };
-    let monitor = window.current_monitor().ok().flatten();
-    let (sw, sh) = match monitor.as_ref() {
-        Some(m) => (m.size().width as i32, m.size().height as i32),
-        None => (1920, 1080),
-    };
-    let scale = window.scale_factor().unwrap_or(1.0);
-    // 面板窄态本来就是 400 逻辑宽，旧实现把下限硬写成 720，导致「窄窗口的尺寸永远存不住」：
-    // 用户怎么缩，下次启动都会被撑回去。
-    let min_w = (320.0 * scale) as u32;
-    let w = state.width.min(sw as u32).max(min_w).min(sw as u32);
-    let h = state.height.min(sh as u32).max(240);
-    let x = state.x.clamp(0, (sw - w as i32).max(0));
-    let y = state.y.clamp(0, (sh - h as i32).max(0));
-    let _ = window.set_size(tauri::PhysicalSize::new(w, h));
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    let (mx, my, sw, sh, scale) = monitor_bounds(window);
+    // 面板窄态本来就是 400 逻辑宽，下限按 320 放，窄窗口的尺寸才存得住；
+    // 但边界要按当前显示器原点夹，外接屏在主屏左侧（负坐标）时不能用 0 兜底。
+    let min_w = (320.0 * scale).min(sw);
+    let w = (state.width as f64).min(sw).max(min_w);
+    let h = (state.height as f64).min(sh).max(240.0 * scale);
+    let x = (state.x as f64).clamp(mx, (mx + sw - w).max(mx));
+    let y = (state.y as f64).clamp(my, (my + sh - h).max(my));
+    let _ = window.set_size(tauri::PhysicalSize::new(w.round() as u32, h.round() as u32));
+    let _ = window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
     true
 }
 
+/// 第一次显示时贴着托盘图标摆：Windows 在任务栏上方，macOS 在菜单栏下方。
 fn place_panel(window: &tauri::WebviewWindow, anchor: Option<tauri::PhysicalPosition<f64>>) {
     if PLACED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         // 用户已经挪过窗口，不再抢位置
         return;
     }
     let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(400, 620));
-    let monitor = window.current_monitor().ok().flatten();
-    let (screen_w, screen_h, scale) = match monitor.as_ref() {
-        Some(m) => (m.size().width as f64, m.size().height as f64, m.scale_factor()),
-        None => (1920.0, 1080.0, 1.0),
-    };
+    let (mx, my, sw, sh, scale) = monitor_bounds(window);
     let (ax, ay) = match anchor {
         Some(p) => (p.x, p.y),
-        None => (screen_w - 200.0 * scale, screen_h - 40.0 * scale),
+        None => {
+            #[cfg(target_os = "macos")]
+            {
+                (mx + sw - 200.0 * scale, my + 30.0 * scale)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                (mx + sw - 200.0 * scale, my + sh - 40.0 * scale)
+            }
+        }
     };
     let w = size.width as f64;
     let h = size.height as f64;
-    let mut x = ax - w / 2.0;
-    let mut y = ay - h - 8.0;
-    x = x.max(8.0).min(screen_w - w - 8.0);
-    if y < 8.0 {
-        y = 8.0;
-    }
+    let x = (ax - w / 2.0).clamp(mx + 8.0 * scale, (mx + sw - w - 8.0 * scale).max(mx + 8.0 * scale));
+    #[cfg(target_os = "macos")]
+    let y = (ay + 8.0 * scale).clamp(my + 8.0 * scale, (my + sh - h - 8.0 * scale).max(my + 8.0 * scale));
+    #[cfg(not(target_os = "macos"))]
+    let y = (ay - h - 8.0 * scale).max(my + 8.0 * scale);
     let _ = window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
 }
 
@@ -486,7 +518,10 @@ fn apply_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
 /// 注册失败时把旧快捷键恢复回去，避免用户点错一下就没快捷键了。
 #[tauri::command]
 fn set_hotkey(app: AppHandle, state: State<'_, AppState>, spec: String) -> Result<Settings, String> {
-    let normalized = hotkey::normalize(&spec)?;
+    let normalized = hotkey::normalize(&spec).map_err(|e| {
+        applog::log(format!("快捷键 {spec} 不规范：{e}"));
+        e
+    })?;
     let previous = state
         .store
         .lock()
@@ -526,6 +561,24 @@ fn toggle_panel(app: &AppHandle) {
     }
 }
 
+/// 托盘图标：macOS 用模板图（纯 alpha，随菜单栏明暗自动反色），
+/// Windows 用红底白条的彩色徽标。
+fn tray_image(alert: bool) -> tauri::image::Image<'static> {
+    #[cfg(target_os = "macos")]
+    let bytes: &'static [u8] = if alert {
+        include_bytes!("../icons/tray-alert-template.png")
+    } else {
+        include_bytes!("../icons/tray-template.png")
+    };
+    #[cfg(not(target_os = "macos"))]
+    let bytes: &'static [u8] = if alert {
+        include_bytes!("../icons/tray-alert.png")
+    } else {
+        include_bytes!("../icons/tray.png")
+    };
+    tauri::image::Image::from_bytes(bytes).unwrap_or_else(|_| tauri::image::Image::new_owned(vec![0, 0, 0, 255], 1, 1))
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开面板", true, None::<&str>)?;
     let refresh = MenuItem::with_id(app, "refresh", "刷新项目", true, None::<&str>)?;
@@ -534,14 +587,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "退出 DevDeck", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &refresh, &settings, &sep, &quit])?;
 
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
-        .unwrap_or_else(|_| tauri::image::Image::new_owned(vec![0, 0, 0, 255], 1, 1));
-
-    TrayIconBuilder::with_id("devdeck")
-        .icon(icon)
+    let mut builder = TrayIconBuilder::with_id("devdeck")
+        .icon(tray_image(false))
         .tooltip("DevDeck · 开发服务面板")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(false);
+    #[cfg(target_os = "macos")]
+    {
+        // 模板图：黑色由系统按菜单栏明暗渲染，不用自己准备两套图
+        builder = builder.icon_as_template(true);
+    }
+    builder
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => toggle_panel(app),
             "refresh" => {
@@ -677,14 +733,8 @@ fn tick_loop(app: AppHandle, gate: std::sync::Arc<std::sync::atomic::AtomicBool>
             tray_key = key;
             if let Some(tray) = app.tray_by_id("devdeck") {
                 let _ = tray.set_tooltip(Some(&tip));
-                let icon_bytes: &[u8] = if has_error {
-                    include_bytes!("../icons/tray-alert.png")
-                } else {
-                    include_bytes!("../icons/tray.png")
-                };
-                if let Ok(img) = tauri::image::Image::from_bytes(icon_bytes) {
-                    let _ = tray.set_icon(Some(img));
-                }
+                // macOS 用模板图（自动跟随深浅色/菜单栏高亮），其它平台用彩色图。
+                let _ = tray.set_icon(Some(tray_image(has_error)));
             }
         }
         }
@@ -699,6 +749,18 @@ fn get_app_log(n: Option<usize>) -> Vec<applog::AppLogLine> {
 #[tauri::command]
 fn get_mcp_info() -> control::McpInfo {
     control::mcp_info()
+}
+
+/// 前端拿它决定设置页显示哪些平台专属项（WSL 发行版只在 Windows 有意义）。
+#[tauri::command]
+fn get_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
 }
 
 #[tauri::command]
@@ -832,6 +894,7 @@ pub fn run() {
             remove_scan_root,
             pick_directory,
             import_project_dir,
+            preview_project_dir,
             open_service,
             open_path,
             open_url,
@@ -843,6 +906,7 @@ pub fn run() {
             get_app_log,
             clear_app_log,
             get_mcp_info,
+            get_platform,
             harness::harness_scan,
             harness::harness_clean,
             harness::harness_settings,
@@ -854,6 +918,11 @@ pub fn run() {
         ])
         .setup(move |app| {
             mark("setup 进入");
+            // 菜单栏应用：不占 Dock、不进 Cmd-Tab，面板只从托盘 / 快捷键唤起。
+            #[cfg(target_os = "macos")]
+            {
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             let handle = app.handle().clone();
             build_tray(&handle)?;
             mark("托盘就绪");
@@ -925,7 +994,9 @@ pub fn run() {
             mark("快捷键注册完");
             let mcp_gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-            // WSL 冷启动要 7s 左右：先踢一脚，MCP/容器列表都能快一点
+            // WSL 冷启动要 7s 左右：先踢一脚，MCP/容器列表都能快一点。
+            // macOS 走 podman machine，没有这一步（也不该在启动时去拉虚拟机）。
+            #[cfg(windows)]
             {
                 let cfg = store.lock().map(|s| s.get().podman.clone()).unwrap_or_default();
                 if cfg.enabled {

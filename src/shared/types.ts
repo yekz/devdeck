@@ -109,6 +109,13 @@ export interface PodmanSettings {
   rootful: boolean;
 }
 
+/** 面板内切换主视图的快捷键，写法与全局快捷键一致（Super=Cmd/Win）。空串=禁用。 */
+export interface ViewShortcuts {
+  panel: string;
+  cleanup: string;
+  settings: string;
+}
+
 export interface UiSettings {
   launchAtLogin: boolean;
   stopCommandsOnQuit: boolean;
@@ -122,6 +129,8 @@ export interface UiSettings {
   hotkey: string;
   /** auto = 跟随系统；light / dark 固定主题 */
   theme: 'auto' | 'light' | 'dark';
+  /** 面板内 Cmd/Ctrl + 1/2/3 切换 服务/清理/设置（可改） */
+  viewShortcuts: ViewShortcuts;
 }
 
 export interface Settings {
@@ -138,6 +147,21 @@ export interface Settings {
 export interface ActionResult {
   ok: boolean;
   error?: string;
+}
+
+/** 「新增项目」预览：只扫描、不落盘，用户勾选后再写 devdeck.json。 */
+export interface ImportService {
+  id: string;
+  type: string;
+  name?: string;
+  cmd?: string;
+  port?: number;
+  shell?: string;
+}
+
+export interface ImportPreview {
+  project: string;
+  services: ImportService[];
 }
 
 export interface ImportResult {
@@ -169,6 +193,8 @@ export interface McpInfo {
   tools: string[];
 }
 
+export type Platform = 'windows' | 'macos' | 'linux';
+
 export interface DevdeckApi {
   appLog(lines?: number): Promise<AppLogLine[]>;
   clearAppLog(): Promise<void>;
@@ -184,7 +210,8 @@ export interface DevdeckApi {
   addScanRoot(dir: string): Promise<Settings>;
   removeScanRoot(dir: string): Promise<Settings>;
   pickDirectory(): Promise<string | null>;
-  importProject(dir: string): Promise<ImportResult>;
+  previewProject(dir: string): Promise<ImportPreview>;
+  importProject(dir: string, services?: string[]): Promise<ImportResult>;
   getSettings(): Promise<Settings>;
   setSettings(patch: DeepPartial<Settings>): Promise<Settings>;
   setAutoStart(serviceId: string, enabled: boolean): Promise<Settings>;
@@ -194,6 +221,8 @@ export interface DevdeckApi {
   refresh(): Promise<Snapshot>;
   /** MCP server 的接入信息（端口可能晚于首屏就绪） */
   mcpInfo(): Promise<McpInfo>;
+  /** 当前平台：设置页据此隐藏 WSL 专属项 */
+  platform(): Promise<Platform>;
   theme(): Promise<'light' | 'dark'>;
   onTheme(cb: (theme: 'light' | 'dark') => void): () => void;
   onView(cb: (payload: { view: 'panel' | 'settings'; serviceId?: string }) => void): () => void;

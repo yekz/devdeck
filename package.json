@@ -2,7 +2,7 @@
   "name": "chonghuo-deck",
   "productName": "DevDeck",
   "version": "1.0.0",
-  "description": "常驻 Windows 托盘的开发服务面板：一眼看到 podman 容器、MySQL、各项目的 dev 脚本状态",
+  "description": "常驻托盘的开发服务面板：一眼看到 podman 容器、MySQL、各项目的 dev 脚本状态（Windows / macOS）",
   "author": "chonghuo",
   "license": "MIT",
   "private": true,

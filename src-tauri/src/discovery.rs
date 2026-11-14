@@ -92,8 +92,12 @@ pub fn validate_file(file: &DevdeckFile) -> Result<(), String> {
             }
         }
         if let Some(shell) = svc.shell.as_deref() {
-            if shell != "cmd" && shell != "bash" {
-                return Err(format!("服务「{}」的 shell 只能是 cmd 或 bash", svc.id));
+            // "cmd" 是历史写法，表示「系统默认 shell」；macOS 上还支持 zsh / sh / fish
+            if !matches!(shell, "" | "cmd" | "bash" | "zsh" | "sh" | "fish") {
+                return Err(format!(
+                    "服务「{}」的 shell 只能是 cmd / bash / zsh / sh / fish",
+                    svc.id
+                ));
             }
         }
         // url 用的是裸 TCP 探活（proc::http_ok），没有 TLS 实现：写了 https 就会永远不就绪，
@@ -261,7 +265,7 @@ mod tests {
         assert!(validate_file(&parse(bad_ver)).unwrap_err().contains("version"));
         let bad_id = base(r#"[{"id":"a b","type":"command","name":"A","cmd":"x"}]"#);
         assert!(validate_file(&parse(&bad_id)).unwrap_err().contains("id"));
-        let bad_shell = base(r#"[{"id":"a","type":"command","name":"A","cmd":"x","shell":"zsh"}]"#);
+        let bad_shell = base(r#"[{"id":"a","type":"command","name":"A","cmd":"x","shell":"nushell"}]"#);
         assert!(validate_file(&parse(&bad_shell)).unwrap_err().contains("shell"));
         let empty = r#"{"version":1,"services":[]}"#;
         assert!(validate_file(&parse(empty)).unwrap_err().contains("不能为空"));

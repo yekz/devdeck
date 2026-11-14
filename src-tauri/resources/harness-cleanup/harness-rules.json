@@ -1,11 +1,11 @@
 {
-  "version": 2,
+  "version": 6,
   "platforms": [
     "win",
     "mac",
     "linux"
   ],
-  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。mac 路径按 Electron 惯例登记，待 mac 机器实测校正。",
+  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 updater-scan（安装包缓存）。v4：keep 真正生效；去掉重复条目；豆包/DSH/Codex 的 macOS 缓存补上；{caches} 接入 Codex。v5：按本机审计扩展常见应用（飞书/微信开发者工具/千帆/zspace/B站/GitKraken/GoogleUpdater/Homebrew/微信输入法/Adobe 遥测/百度网盘/手机管家），新增 protectSymlinkTargets（符号链接指向的在用版本不删），共享开发缓存以 risk=confirm 纳入。 v6：按 Windows 本机审计补全 zspace / CrashDumps / 微信开发者工具 / dsh / workbuddy / 飞书的 win 生效路径，新增 Eagle / Quark / Chromium 三个 harness（窄路径优先，重建成本高的标 confirm）。",
   "defaults": {
     "keepDays": 3,
     "autoEnabled": true,
@@ -29,13 +29,20 @@
     "image_cache",
     "optimization_guide_hint_cache_store",
     "resource_cache",
-    "blob_storage"
+    "blob_storage",
+    "WeappCache",
+    "WeappVendor",
+    "WeappForeignPkgs",
+    "WeappPlugin",
+    "aha",
+    "DawnCache"
   ],
   "tempPatterns": [
     "dsh-ops-niu-exec-*",
     "pytest-of-*",
     "tsx-*",
-    "{GUID}"
+    "{GUID}",
+    "dsh-subprocess-*"
   ],
   "harnesses": [
     {
@@ -80,6 +87,16 @@
           "os": [
             "mac"
           ]
+        },
+        {
+          "path": "{home}/.workbuddy/cache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "os": [
+            "win"
+          ],
+          "note": "只清 cache 子目录；根下有 projects/file-history/blobs，不能碰"
         }
       ],
       "keep": [
@@ -124,6 +141,16 @@
           "os": [
             "win"
           ]
+        },
+        {
+          "path": "{home}/.dsh/cache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "os": [
+            "win"
+          ],
+          "note": "只清 cache 子目录；根下有 orchestrator.sqlite / sessions，不能碰"
         }
       ],
       "keep": []
@@ -144,6 +171,13 @@
           "path": "{appdata}/@deepseek-ai/dsh-desktop/Crashpad",
           "kind": "log",
           "mode": "entries"
+        },
+        {
+          "path": "{appdata}/@deepseek-ai/dsh-desktop",
+          "mode": "cache-scan",
+          "depth": 1,
+          "kind": "cache",
+          "note": "Electron 缓存（Cache / Code Cache / GPUCache 等），mac 与 Windows 同名同层"
         }
       ],
       "keep": [
@@ -343,14 +377,6 @@
           "depth": 1
         },
         {
-          "path": "{appdata}/Trae CN/logs",
-          "kind": "log",
-          "mode": "entries",
-          "os": [
-            "mac"
-          ]
-        },
-        {
           "path": "{logs}/Trae CN",
           "kind": "log",
           "mode": "entries",
@@ -381,23 +407,35 @@
         {
           "path": "{localappdata}/Doubao/User Data/sdk_storage/log",
           "kind": "log",
-          "mode": "files"
+          "mode": "files",
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{localappdata}/Doubao/User Data/Monitor",
           "kind": "log",
-          "mode": "entries"
+          "mode": "entries",
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{localappdata}/Doubao/User Data/Crashpad",
           "kind": "log",
-          "mode": "entries"
+          "mode": "entries",
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{localappdata}/Doubao/User Data",
           "kind": "cache",
           "mode": "cache-scan",
-          "depth": 2
+          "depth": 2,
+          "os": [
+            "win"
+          ]
         },
         {
           "path": "{appdata}/Doubao/logs",
@@ -414,6 +452,34 @@
           "os": [
             "mac"
           ]
+        },
+        {
+          "path": "{appdata}/Doubao",
+          "mode": "cache-scan",
+          "depth": 1,
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "mac 上的 GPU/着色器缓存（GraphiteDawnCache / ShaderCache / GrShaderCache）"
+        },
+        {
+          "path": "{appdata}/Doubao/gecko_cache",
+          "mode": "entries",
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "Gecko 资源更新缓存，删了下次启动重新下发"
+        },
+        {
+          "path": "{appdata}/Doubao/hot_fix",
+          "mode": "entries",
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "热更新包缓存"
         }
       ],
       "keep": [
@@ -423,6 +489,14 @@
         },
         {
           "path": "{localappdata}/Doubao/User Data/sandbox_runtime",
+          "why": "沙箱运行时，删了要重装组件"
+        },
+        {
+          "path": "{appdata}/Doubao/Default",
+          "why": "Chromium 配置与本地状态（mac 上不是 User Data/ 那层）"
+        },
+        {
+          "path": "{appdata}/Doubao/sandbox_runtime",
           "why": "沙箱运行时，删了要重装组件"
         }
       ],
@@ -451,14 +525,6 @@
           "kind": "cache",
           "mode": "cache-scan",
           "depth": 1
-        },
-        {
-          "path": "{appdata}/ai.opencode.desktop/logs",
-          "kind": "log",
-          "mode": "files",
-          "os": [
-            "mac"
-          ]
         }
       ],
       "keep": []
@@ -475,6 +541,16 @@
           "path": "{home}/.codex/log",
           "kind": "log",
           "mode": "files"
+        },
+        {
+          "path": "{caches}/Codex",
+          "mode": "cache-scan",
+          "depth": 2,
+          "kind": "cache",
+          "os": [
+            "mac"
+          ],
+          "note": "~/Library/Caches/Codex/Default 下的 Cache / Code Cache"
         }
       ],
       "keep": []
@@ -541,14 +617,6 @@
           "kind": "cache",
           "mode": "cache-scan",
           "depth": 1
-        },
-        {
-          "path": "{appdata}/tongyi/logs",
-          "kind": "log",
-          "mode": "entries",
-          "os": [
-            "mac"
-          ]
         }
       ],
       "keep": []
@@ -732,6 +800,67 @@
       "keep": []
     },
     {
+      "id": "installers",
+      "name": "安装包与旧版本",
+      "probes": [
+        "{caches}",
+        "{appdata}/Caches"
+      ],
+      "entries": [
+        {
+          "path": "{caches}",
+          "kind": "cache",
+          "mode": "updater-scan",
+          "os": [
+            "mac"
+          ],
+          "note": "electron-updater / Squirrel 下载的更新包缓存（* -updater、*.ShipIt、update.zip）"
+        },
+        {
+          "path": "{appdata}/Caches",
+          "kind": "cache",
+          "mode": "updater-scan",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/com.qoder.app.stable/updates",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/com.qodercn.app.stable/updates",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{localappdata}",
+          "kind": "cache",
+          "mode": "updater-scan",
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{appdata}/com.netease.uuremote.updater/download",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "网易 UU 远程的历史版本 .pkg",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
       "id": "temp",
       "name": "系统临时",
       "probes": [
@@ -743,6 +872,624 @@
           "kind": "temp",
           "mode": "temp",
           "note": "只删白名单模式命中的子项"
+        },
+        {
+          "path": "{localappdata}/CrashDumps",
+          "kind": "log",
+          "mode": "files",
+          "os": [
+            "win"
+          ],
+          "note": "WER 崩溃转储，单文件按 mtime 判定"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "lark",
+      "name": "飞书 LarkShell",
+      "probes": [
+        "{appdata}/LarkShell"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/LarkShell/update",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "更新包缓存 update.noindex / update_downloading",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/LarkShell",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "note": "aha 内核缓存（按 mtime 逐个判定）",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/LarkShell/GrShaderCache",
+          "kind": "cache",
+          "mode": "files",
+          "os": [
+            "win",
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/LarkShell/GraphiteDawnCache",
+          "kind": "cache",
+          "mode": "files",
+          "os": [
+            "win",
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/LarkShell/CodeCache",
+          "kind": "cache",
+          "mode": "files",
+          "os": [
+            "win"
+          ],
+          "note": "窄路径单文件，避免全局补白名单"
+        },
+        {
+          "path": "{appdata}/LarkShell/ShaderCache",
+          "kind": "cache",
+          "mode": "files",
+          "os": [
+            "win"
+          ],
+          "note": "窄路径单文件，避免全局补白名单"
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/LarkShell/sdk_storage",
+          "why": "IM 消息与文件存储"
+        },
+        {
+          "path": "{appdata}/LarkShell/sandbox_runtime",
+          "why": "小程序运行数据"
+        },
+        {
+          "path": "{appdata}/LarkShell/PC_Gadget",
+          "why": "组件缓存，删了会重新拉"
+        }
+      ]
+    },
+    {
+      "id": "wechatdevtools",
+      "name": "微信开发者工具",
+      "probes": [
+        "{appdata}/微信开发者工具"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/微信开发者工具",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "note": "WeappCache/Vendor/ForeignPkgs/Plugin 等",
+          "os": [
+            "win",
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/微信开发者工具",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/微信开发者工具/Partitions",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "risk": "confirm",
+          "depth": 1,
+          "note": "含小程序调试会话数据，默认只展示",
+          "os": [
+            "win",
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "qianfan",
+      "name": "千帆 qianfan-desktop-app",
+      "probes": [
+        "{appdata}/qianfan-desktop-app"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/qianfan-desktop-app/log",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/qianfan-desktop-app",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/qianfan-desktop-app/lightsandbox",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "沙箱镜像，删了会重新下载",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "zspace",
+      "name": "zspace",
+      "probes": [
+        "{appdata}/zspace"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/zspace",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win",
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/zspace/logs",
+          "kind": "log",
+          "mode": "files",
+          "depth": 1,
+          "os": [
+            "win",
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/zspace/Crashpad/reports",
+          "kind": "log",
+          "mode": "files",
+          "depth": 1,
+          "os": [
+            "win"
+          ],
+          "note": "崩溃转储 .dmp，单文件按 mtime 判定"
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/zspace/15609008651",
+          "why": "用户配置与主题（含 index db）"
+        },
+        {
+          "path": "{appdata}/zspace/db",
+          "why": "账号状态库"
+        }
+      ]
+    },
+    {
+      "id": "bilibili",
+      "name": "哔哩哔哩桌面版",
+      "probes": [
+        "{appdata}/bilibili"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/bilibili",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/bilibili/resource",
+          "why": "播放器资源包"
+        },
+        {
+          "path": "{appdata}/bilibili/databases",
+          "why": "本地数据库"
+        }
+      ]
+    },
+    {
+      "id": "gitkraken",
+      "name": "GitKraken CLI",
+      "probes": [
+        "{appdata}/GitKrakenCLI"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/GitKrakenCLI/versions",
+          "kind": "cache",
+          "mode": "entries",
+          "protectSymlinkTargets": true,
+          "note": "历史版本残留，符号链接指向的在用版本自动保护",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/GitKrakenCLI/sessions",
+          "why": "会话数据"
+        }
+      ]
+    },
+    {
+      "id": "googleupdater",
+      "name": "GoogleUpdater",
+      "probes": [
+        "{appdata}/Google/GoogleUpdater"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/Google/GoogleUpdater/crx_cache",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "历史 crx 更新包",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "homebrew",
+      "name": "Homebrew",
+      "probes": [
+        "{caches}/Homebrew"
+      ],
+      "entries": [
+        {
+          "path": "{caches}/Homebrew/downloads",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "已装 bottle 的 tar.gz 与 manifest",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "wetype",
+      "name": "微信输入法",
+      "probes": [
+        "{appdata}/WeType"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/WeType/DictUpdate",
+          "kind": "cache",
+          "mode": "entries",
+          "note": "词库更新包",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/WeType/userDict",
+          "why": "用户自造词"
+        }
+      ]
+    },
+    {
+      "id": "adunamis",
+      "name": "Adobe 遥测队列",
+      "probes": [
+        "{appdata}/com.adobe.dunamis"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/com.adobe.dunamis",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "xmpclient",
+      "name": "XMPlayer 缓存",
+      "probes": [
+        "{caches}/xmpclient"
+      ],
+      "entries": [
+        {
+          "path": "{caches}/xmpclient",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "baidunetdisk",
+      "name": "百度网盘",
+      "probes": [
+        "{appdata}/baidunetdisk"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/baidunetdisk",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "pcsuite",
+      "name": "腾讯手机管家",
+      "probes": [
+        "{appdata}/pcsuite"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/pcsuite/log",
+          "kind": "log",
+          "mode": "entries",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "devcaches",
+      "name": "共享开发缓存",
+      "probes": [
+        "{home}/.npm",
+        "{caches}/pnpm",
+        "{home}/.cache"
+      ],
+      "entries": [
+        {
+          "path": "{home}/.cache/uv/archive-v0",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "uv 解包后的包仓库，删后按需重下",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.cache/uv",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "risk": "confirm",
+          "note": "uv 的 simple/wheels 索引",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.npm/_cacache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "note": "npm 内容寻址缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/pnpm",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 6,
+          "risk": "confirm",
+          "note": "pnpm 元数据与内容缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/Cypress",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "note": "Cypress 浏览器二进制缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/node-gyp",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "node-gyp 头文件缓存",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.cache/chrome-devtools-mcp",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{home}/.node-llama-cpp/models",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "本地大模型权重",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{caches}/Adobe",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "Adobe CCX Welcome 等安装残留",
+          "os": [
+            "mac"
+          ]
+        },
+        {
+          "path": "{appdata}/Squeezer/node",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "note": "Squeezer 捆绑的 node 运行时，删了按需重下",
+          "os": [
+            "mac"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "eagle",
+      "name": "Eagle",
+      "note": "图片素材库：eagle-temp 是可重建的缩略图/预览缓存；重建有成本，默认标 confirm 由用户勾选。",
+      "probes": [
+        "{appdata}/Eagle"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/Eagle/eagle-temp",
+          "kind": "cache",
+          "mode": "entries",
+          "risk": "confirm",
+          "os": [
+            "win"
+          ],
+          "note": "缩略图/预览临时文件，删后会重建"
+        },
+        {
+          "path": "{appdata}/Eagle",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        }
+      ],
+      "keep": [
+        {
+          "path": "{appdata}/Eagle/Plugins",
+          "why": "已安装插件"
+        },
+        {
+          "path": "{appdata}/Eagle/Storage",
+          "why": "素材索引与元数据"
+        }
+      ]
+    },
+    {
+      "id": "quark",
+      "name": "夸克浏览器",
+      "note": "只按目录名白名单清 Chromium 缓存；绝不对 User Data 用 files（History/Favicons/LevelDB 会丢）。",
+      "probes": [
+        "{localappdata}/Quark/User Data"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/Quark/User Data",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "os": [
+            "win"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "chromium",
+      "name": "Chromium / Chrome for Testing",
+      "note": "独立安装的 Chromium 与 Chrome for Testing 组件缓存，不含主 Chrome 用户数据。",
+      "probes": [
+        "{localappdata}/Chromium/User Data",
+        "{localappdata}/Google/Chrome for Testing/User Data"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/Chromium/User Data",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{localappdata}/Google/Chrome for Testing/User Data",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{localappdata}/Google/Chrome for Testing/User Data/Safe Browsing",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "os": [
+            "win"
+          ],
+          "note": "Safe Browsing 黑名单缓存，单文件按 mtime 判定"
         }
       ],
       "keep": []

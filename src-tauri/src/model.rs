@@ -123,7 +123,48 @@ pub struct PodmanSettings {
 
 impl Default for PodmanSettings {
     fn default() -> Self {
-        Self { enabled: true, distro: "Ubuntu".into(), rootful: true }
+        // Windows 的 podman 在 WSL 里，所以有发行版和 rootful 两个概念；
+        // macOS 走 podman machine，这两个字段只为配置格式统一保留。
+        #[cfg(windows)]
+        {
+            Self { enabled: true, distro: "Ubuntu".into(), rootful: true }
+        }
+        // macOS 上 podman 要先装二进制、再起一台 podman machine，属于可选功能：
+        // 默认关掉，免得没装的人一打开面板就顶着一条红色「找不到 podman」。
+        #[cfg(target_os = "macos")]
+        {
+            Self { enabled: false, distro: "podman-machine-default".into(), rootful: false }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Self { enabled: true, distro: "podman-machine-default".into(), rootful: false }
+        }
+    }
+}
+
+/// 面板内切换三个主视图的快捷键（服务 / 清理 / 设置）。
+/// 只在本应用窗口里生效，不占全局快捷键；存进配置，重启后仍有效。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewShortcuts {
+    pub panel: String,
+    pub cleanup: String,
+    pub settings: String,
+}
+
+impl Default for ViewShortcuts {
+    fn default() -> Self {
+        // Windows 上 Win+数字是任务栏系统快捷键，收不到；改用 Ctrl+数字。
+        // macOS / Linux 用 Super（mac 上就是 Cmd）。
+        #[cfg(windows)]
+        let m = "Ctrl";
+        #[cfg(not(windows))]
+        let m = "Super";
+        Self {
+            panel: format!("{m}+1"),
+            cleanup: format!("{m}+2"),
+            settings: format!("{m}+3"),
+        }
     }
 }
 
@@ -143,6 +184,9 @@ pub struct UiSettings {
     /// 主题：auto（跟随系统）/ light / dark
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// 面板内切换主视图的快捷键（Cmd/Ctrl + 1/2/3），可在设置里改
+    #[serde(default)]
+    pub view_shortcuts: ViewShortcuts,
 }
 
 fn default_theme() -> String {
@@ -164,6 +208,7 @@ impl Default for UiSettings {
             health_check: true,
             hotkey: default_hotkey(),
             theme: default_theme(),
+            view_shortcuts: ViewShortcuts::default(),
         }
     }
 }
@@ -182,7 +227,23 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let mut roots = Vec::new();
+        Self {
+            scan_roots: default_scan_roots(),
+            scan_depth: 2,
+            podman: PodmanSettings::default(),
+            ui: UiSettings::default(),
+            auto_start: HashMap::new(),
+            auto_restart: HashMap::new(),
+        }
+    }
+}
+
+/// 默认扫描根：Windows 看 `%USERPROFILE%\projects` 和存在的盘符；
+/// macOS / Linux 看家目录下常见的代码目录，存在才加。
+fn default_scan_roots() -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    #[cfg(windows)]
+    {
         if let Some(home) = std::env::var_os("USERPROFILE") {
             let base = std::path::PathBuf::from(home).join("projects");
             if base.is_dir() {
@@ -194,15 +255,21 @@ impl Default for Settings {
                 roots.push(cand.to_string());
             }
         }
-        Self {
-            scan_roots: roots,
-            scan_depth: 2,
-            podman: PodmanSettings::default(),
-            ui: UiSettings::default(),
-            auto_start: HashMap::new(),
-            auto_restart: HashMap::new(),
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = std::path::PathBuf::from(home);
+            for rel in ["projects", "dev", "code", "src", "workspace", "GitHub"] {
+                let base = home.join(rel);
+                let text = base.to_string_lossy().to_string();
+                if base.is_dir() && !roots.iter().any(|r| r == &text) {
+                    roots.push(text);
+                }
+            }
         }
     }
+    roots
 }
 
 /// devdeck.json 里声明的「一个入口」：脚本一次起多个服务时，每个端口一枚筹码
@@ -312,6 +379,13 @@ pub struct ImportResult {
     pub services: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// 「新增项目」的第一步：只扫描、不落盘，让用户勾选要注册的服务。
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportPreview {
+    pub project: String,
+    pub services: Vec<ServiceDef>,
 }
 
 #[derive(Debug, Clone, Serialize)]

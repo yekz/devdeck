@@ -4,9 +4,8 @@
  *
  * 瘦客户端：真正的状态在托盘应用里，这里通过 127.0.0.1 的控制 API 读写。
  * 接入方式（任一）：
- *   node "<安装目录>/resources/mcp/server.cjs"
- *   DevDeck.exe --mcp        （ELECTRON_RUN_AS_NODE 由包装脚本设置）
- * 如果托盘应用没在跑，会尝试把它拉起来（--hidden）。
+ *   node "<安装目录>/resources/mcp/server.cjs"（macOS 在 DevDeck.app/Contents/Resources 下）
+ *   如果托盘应用没在跑，会尝试把它拉起来（--hidden）。
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -52,6 +51,13 @@ const PROTOCOL_FALLBACK = '2024-11-05';
 
 function controlFile(): string {
   if (process.env.DEVDECK_CONTROL) return process.env.DEVDECK_CONTROL;
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'DevDeck', 'control.json');
+  }
+  if (process.platform !== 'win32') {
+    const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+    return path.join(base, 'DevDeck', 'control.json');
+  }
   const base = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(base, 'DevDeck', 'control.json');
 }
@@ -80,6 +86,12 @@ async function healthy(info: ControlInfo): Promise<boolean> {
 function candidateExes(): string[] {
   const list: string[] = [];
   if (process.env.DEVDECK_EXE) list.push(process.env.DEVDECK_EXE);
+  if (process.platform === 'darwin') {
+    for (const base of ['/Applications', path.join(os.homedir(), 'Applications')]) {
+      list.push(path.join(base, 'DevDeck.app', 'Contents', 'MacOS', 'devdeck'));
+    }
+    return list;
+  }
   if (/DevDeck\.exe$/i.test(process.execPath)) list.push(process.execPath);
   const local = process.env.LOCALAPPDATA;
   if (local) {

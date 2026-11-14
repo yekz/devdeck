@@ -58,7 +58,7 @@
 
 .cln-big-lb {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   color: var(--mut);
 }
@@ -72,7 +72,7 @@
 
 .cln-kl {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--mut);
 }
@@ -91,7 +91,7 @@
   border: 1px solid var(--mut);
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
 }
@@ -111,13 +111,13 @@
 
 .cln-stamp b {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
 }
 
 .cln-stamp span {
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.3;
   color: var(--mut);
 }
@@ -145,7 +145,7 @@
 
 .cln-lb {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   color: var(--mut);
   white-space: nowrap;
@@ -261,7 +261,7 @@
 }
 
 .cln-check small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--mut);
 }
 
@@ -272,7 +272,7 @@
   border: 1px solid var(--mut);
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.55;
   letter-spacing: 0.08em;
   vertical-align: 1px;
@@ -292,7 +292,7 @@
 
 .cln-busy {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.03em;
   color: var(--mut);
   white-space: nowrap;
@@ -348,7 +348,7 @@
   background: none;
   color: var(--ink);
   font-family: var(--sans);
-  font-size: 10.5px;
+  font-size: 11px;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -373,7 +373,7 @@
 
 .cln-notice b {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.16em;
 }
 
@@ -389,6 +389,140 @@
 
 .cln-notice .cln-link {
   margin-left: auto;
+  color: var(--mut);
+}
+
+/* ── 清理结果条：本次真正释放了多少 ──
+   大号「可释放」已经重扫成清理后的剩余量，这条只回答「刚才清掉了啥」，
+   所以用 ink/mut 的克制配色，不跟红色可释放量抢注意力。 */
+.cln-result {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--sidetitle);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cln-result-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+}
+.cln-result b {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cln-result-sub {
+  flex: 1;
+  min-width: 0;
+  color: var(--mut);
+  word-break: break-word;
+}
+.cln-result .cln-link {
+  margin-left: auto;
+  color: var(--mut);
+}
+
+/* ── 实时进度条：工具条下方一条全宽横条（扫描 / 手动 / 后台自动清理共用） ──
+   配色沿用台账的 ink/hair/mut：进度是状态而非危险动作，不用红色。 */
+
+.cln-prog {
+  flex: none;
+  padding: 6px 12px 7px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--sidetitle);
+}
+
+.cln-prog-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cln-prog-tag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--ink);
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.cln-prog-harness {
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.cln-prog-sp {
+  margin-left: auto;
+}
+
+.cln-prog-nums {
+  flex: none;
+  color: var(--mut);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cln-prog-pct {
+  flex: none;
+  min-width: 34px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cln-prog-track {
+  position: relative;
+  height: 6px;
+  margin: 5px 0 4px;
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.cln-prog-fill {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  /* 进度条推进要跟手；清理软件那种「一格一格跳」的观感反而显得卡 */
+  transition: width 0.18s linear;
+}
+
+.cln-prog-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mut);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cln-prog-path-txt {
+  margin-left: 4px;
+}
+
+.cln-prog-path .cln-root {
   color: var(--mut);
 }
 
@@ -464,6 +598,7 @@
 
 .cln-table {
   width: 100%;
+  min-width: 620px; /* 窄面板让表格横向滚动，而不是把「274.4 MB」挤成省略号 */
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -477,7 +612,7 @@
   background: var(--paper);
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   letter-spacing: 0.12em;
   text-align: right;
@@ -491,27 +626,27 @@
 
 /* 7 列的固定宽度；前 3 列在窄屏整体隐藏 */
 .cln-table thead th:nth-child(2) {
-  width: 78px;
+  width: 84px;
 }
 
 .cln-table thead th:nth-child(3) {
-  width: 76px;
+  width: 82px;
 }
 
 .cln-table thead th:nth-child(4) {
-  width: 78px;
+  width: 84px;
 }
 
 .cln-table thead th:nth-child(5) {
-  width: 94px;
+  width: 96px;
 }
 
 .cln-table thead th:nth-child(6) {
-  width: 78px;
+  width: 82px;
 }
 
 .cln-table thead th:nth-child(7) {
-  width: 76px;
+  width: 80px;
 }
 
 .cln-table tbody tr {
@@ -541,7 +676,7 @@
 
 .cln-table tbody td {
   height: 46px;
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--hair);
   vertical-align: middle;
   font-family: var(--mono);
@@ -599,7 +734,7 @@
   margin-top: 1px;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
@@ -646,7 +781,7 @@
   background: none;
   color: var(--mut);
   font-family: var(--sans);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
   white-space: nowrap;
@@ -670,6 +805,253 @@
 
 /* ── 右栏抬头 / 明细 ────────────────────────────────────────────────── */
 
+/* ── 右侧明细重设计：先给一个视觉焦点，再用 tab / 胶囊把长堆叠收起来 ──
+   沿用 .panel 的 ink/hair/mut/sidetitle/paper 与 mono 字族；
+   红色仍只留给整页的「可释放」大数与清理按钮，这里不引入新颜色。 */
+
+.cln-dhero {
+  flex: none;
+  padding: 12px 12px 11px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--sidelog);
+}
+
+.cln-dhero-top {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cln-dhero-tag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  line-height: 1.5;
+}
+
+.cln-dhero-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.cln-dhero-share {
+  flex: none;
+  color: var(--mut);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cln-dhero-fig {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 7px;
+}
+
+.cln-dhero-fig b {
+  font-family: var(--mono);
+  font-size: 24px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.cln-dhero-fig span {
+  color: var(--mut);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+
+.cln-dhero-track {
+  height: 5px;
+  margin-top: 8px;
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.cln-dhero-fill {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  transition: width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.cln-dhero-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: var(--mut);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.cln-dhero-stats b {
+  color: var(--ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cln-dhero-pend b,
+.cln-dhero-warn .cln-dhero-fig b {
+  color: var(--ink);
+}
+
+.cln-gate-note {
+  margin-top: 7px;
+  padding: 5px 7px;
+  border-left: 2px solid var(--ink);
+  background: var(--hot);
+  color: var(--mut);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/* 段内 tab：三个等宽、选中态用下边实线，数字弱化 */
+.cln-dtabs {
+  display: flex;
+  flex: none;
+  border-bottom: 1px solid var(--hair);
+  background: var(--sidetitle);
+}
+
+.cln-dtab {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--mut);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cln-dtab i {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+
+.cln-dtab:hover {
+  color: var(--ink);
+  background: var(--hot);
+}
+
+.cln-dtab-on {
+  border-bottom-color: var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.cln-side-body > .cln-note.cln-dhint {
+  padding: 8px 12px 0;
+}
+
+/* 分类胶囊：占满一行、可换行；未选中时左侧一根按体积比例的浅色条 */
+.cln-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 9px 12px 2px;
+}
+
+.cln-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-height: 24px;
+  padding: 3px 7px;
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.cln-chip i {
+  font-style: normal;
+  color: var(--mut);
+}
+
+.cln-chip b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cln-chip-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--mut);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.cln-chip-tx {
+  position: relative;
+}
+
+.cln-chip:hover {
+  border-color: var(--ink);
+}
+
+.cln-chip-on {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.cln-chip-on i {
+  color: var(--paper);
+}
+
+.cln-chip-on .cln-chip-bar {
+  background: var(--paper);
+  opacity: 0.8;
+}
+
+/* tab 切换只显示对应那一段；过滤胶囊仅在「清理明细」下有意义 */
+.cln-side-body-keep .cln-filters,
+.cln-side-body-keep .cln-pane-clean,
+.cln-side-body-probe .cln-filters,
+.cln-side-body-probe .cln-pane-clean,
+.cln-side-body-clean .cln-pane-keep,
+.cln-side-body-clean .cln-pane-probe,
+.cln-side-body-keep .cln-pane-probe,
+.cln-side-body-probe .cln-pane-keep {
+  display: none;
+}
+
+.cln-pane-keep,
+.cln-pane-probe {
+  padding-bottom: 12px;
+}
+
 .cln-side-h {
   display: flex;
   align-items: baseline;
@@ -681,7 +1063,7 @@
 }
 
 .cln-side-h b {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.14em;
   white-space: nowrap;
@@ -694,7 +1076,7 @@
   white-space: nowrap;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.03em;
 }
 
@@ -705,7 +1087,7 @@
 .cln-side-h .cln-btn {
   flex: none;
   padding: 1px 7px;
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.04em;
 }
 
@@ -731,7 +1113,7 @@
   margin-bottom: 5px;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   letter-spacing: 0.12em;
 }
@@ -754,7 +1136,7 @@
   padding: 3px 0;
   border-bottom: 1px solid var(--ink);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.1em;
 }
 
@@ -770,7 +1152,7 @@
 
 .cln-kind b {
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
 }
@@ -834,12 +1216,14 @@
 
 .cln-open {
   flex: none;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0 3px;
   border: 1px solid var(--hair);
   background: none;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.4;
   cursor: pointer;
 }
@@ -853,7 +1237,7 @@
   font-style: normal;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   text-align: left;
 }
@@ -872,7 +1256,7 @@
 
 .cln-note {
   color: var(--mut);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.55;
   padding: 0 0 6px;
 }
@@ -881,7 +1265,7 @@
   padding: 0 0 6px;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
 }
 
@@ -893,7 +1277,7 @@
   padding: 6px 8px;
   border: 1px solid var(--hair);
   border-left: 2px solid var(--ink);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.6;
 }
 
@@ -902,7 +1286,7 @@
   padding: 0 3px;
   border: 1px solid var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   letter-spacing: 0.1em;
   white-space: nowrap;
@@ -913,13 +1297,15 @@
 }
 
 .cln-more {
-  display: inline-block;
-  padding: 0 0 6px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 0 2px;
   border: 0;
   background: none;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.04em;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -949,7 +1335,7 @@
   min-width: 0;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   white-space: normal;
   word-break: break-all;
@@ -959,13 +1345,13 @@
   font-style: normal;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   text-align: left;
 }
 
 .cln-sample b {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -990,14 +1376,14 @@
   font-style: normal;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   text-align: left;
 }
 
 .cln-krow b {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -1019,7 +1405,7 @@
 .cln-probe-state {
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.03em;
   text-align: right;
 }
@@ -1036,7 +1422,7 @@
   padding: 6px 12px;
   border-top: 1px solid var(--hair);
   color: var(--mut);
-  font-size: 10.5px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -1048,6 +1434,9 @@
 }
 
 .cln-side-foot .cln-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   margin-left: auto;
 }
 
@@ -1090,14 +1479,14 @@
   align-items: baseline;
   gap: 7px;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
 .cln-trg {
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.1em;
 }
 
@@ -1111,7 +1500,7 @@
   margin-top: 1px;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .cln-log-head {
@@ -1128,7 +1517,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -1137,7 +1526,7 @@
   margin-left: auto;
   color: var(--mut);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -1150,7 +1539,7 @@
   background: var(--paper);
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1198,7 +1587,7 @@
     margin-top: 2px;
     color: var(--mut);
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.4;
     white-space: nowrap;
     overflow: hidden;
@@ -1220,6 +1609,14 @@
 
   .cln-actions {
     gap: 5px;
+  }
+
+  .cln-prog-harness {
+    max-width: 28%;
+  }
+
+  .cln-prog-nums {
+    display: none;
   }
 }
 
