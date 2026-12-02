@@ -4,7 +4,7 @@ name: Test
 # 发版走推送 v<version> tag 的 Release workflow。
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
 
 permissions:
