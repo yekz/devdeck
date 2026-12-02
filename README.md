@@ -20,16 +20,14 @@
 
 <table>
 <tr>
-<td><img src="docs/screenshot-panel.png" alt="服务面板" width="520"><br>服务面板：多项目后台服务、端口与状态一屏可见</td>
+<td width="50%"><img src="docs/assets/screenshot-services.webp" alt="服务面板" width="100%"><br>服务面板：多项目后台服务、端口与状态一屏可见</td>
+<td width="50%"><img src="docs/assets/screenshot-cleanup.webp" alt="清理" width="100%"><br>清理：按 harness 排布的体积地图，先扫描再执行</td>
 </tr>
 <tr>
-<td><img src="docs/screenshot-log.png" alt="日志" width="520"><br>右侧日志：服务输出与 DevDeck 动作日志双页签</td>
-</tr>
-<tr>
-<td><img src="docs/screenshot-settings.png" alt="设置" width="520"><br>设置：主题、快捷键、自启、自愈</td>
+<td width="50%"><img src="docs/assets/screenshot-settings.webp" alt="设置" width="100%"><br>设置：主题、快捷键、自启与自愈</td>
+<td width="50%"><img src="docs/assets/screenshot-mcp.webp" alt="MCP 接入" width="100%"><br>MCP 接入：Agent 可直接管理服务、读日志</td>
 </tr>
 </table>
-
 
 ## 解决什么问题
 
