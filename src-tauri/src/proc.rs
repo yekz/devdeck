@@ -524,6 +524,7 @@ fn powershell_owner_pids(port: u16) -> Vec<u32> {
 
 /// 这个端口上所有正在监听的进程（一个端口可能被多个进程同时占着）。
 /// 顺序：netstat（最快，但沙箱/裁剪环境会漏）→ 原生 TCP 表（快且全）→ PowerShell（慢，最后兜底）。
+#[cfg(windows)]
 pub fn port_owner_pids(port: u16) -> Vec<u32> {
     if let Ok(out) = silent(Command::new("netstat")).args(["-ano"]).output() {
         let pids = parse_netstat_listen_pids(&String::from_utf8_lossy(&out.stdout), port);
@@ -771,6 +772,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn tasklist_row_matches_pid_exactly_not_substring() {
         // 查 1234 时 12345 / 11234 都不能算命中——旧实现用 contains 就是这么误判的。
         let text = "\"node.exe\",\"12345\",\"Console\",\"1\",\"100 K\"\n";
