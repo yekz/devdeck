@@ -16,6 +16,21 @@
 - [截图](#截图) · [下载](#下载) · [让 AI 帮你适配](#让-ai-帮你适配) · [工作原理](#工作原理)
 - [开发](#开发) · [贡献](#贡献) · [License](#license)
 
+## 截图
+
+<table>
+<tr>
+<td><img src="docs/screenshot-panel.png" alt="服务面板" width="520"><br>服务面板：多项目后台服务、端口与状态一屏可见</td>
+</tr>
+<tr>
+<td><img src="docs/screenshot-log.png" alt="日志" width="520"><br>右侧日志：服务输出与 DevDeck 动作日志双页签</td>
+</tr>
+<tr>
+<td><img src="docs/screenshot-settings.png" alt="设置" width="520"><br>设置：主题、快捷键、自启、自愈</td>
+</tr>
+</table>
+
+
 ## 解决什么问题
 
 **开发机的两个现实问题，一个面板一起解决：**
@@ -61,20 +76,6 @@ claude mcp add devdeck -- node "/Applications/DevDeck.app/Contents/MacOS/../Reso
 ```
 
 Windows 上替换成 `%LOCALAPPDATA%\DevDeck\resources\mcp\server.cjs`。可用的工具：`devdeck_overview`（总览）、`devdeck_start` / `devdeck_stop` / `devdeck_restart`（启停）、`devdeck_logs`（日志）、`devdeck_refresh`（重扫）、`devdeck_open_panel`（面板）、`devdeck_config`（读写设置）。控制文件在 `%APPDATA%\DevDeck\control.json`（macOS 为 `~/Library/Application Support/DevDeck/control.json`），不用 MCP 时也可直接 curl 这个 API。
-
-## 截图
-
-<table>
-<tr>
-<td><img src="docs/screenshot-panel.png" alt="服务面板" width="520"><br>服务面板：多项目后台服务、端口与状态一屏可见</td>
-</tr>
-<tr>
-<td><img src="docs/screenshot-log.png" alt="日志" width="520"><br>右侧日志：服务输出与 DevDeck 动作日志双页签</td>
-</tr>
-<tr>
-<td><img src="docs/screenshot-settings.png" alt="设置" width="520"><br>设置：主题、快捷键、自启、自愈</td>
-</tr>
-</table>
 
 ## 下载
 
