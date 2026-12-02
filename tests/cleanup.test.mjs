@@ -22,8 +22,21 @@ const SCRIPT = path.resolve('scripts/harness-cleanup/cleanup.mjs');
 const OLD = new Date(Date.now() - 10 * 86400000); // 10 天前，远超 keepDays=3
 
 /** 造一个临时工作区：cleanup.mjs + 自定义规则 + 独立日志目录。 */
+/**
+ * 临时根统一挂在 <tmp>/dd-cleanup-tests/ 下面再 mkdtemp。
+ * 原因：isDeletableRoot 要求路径深度 >= 3 才允许删除（防止误删根目录）。
+ * Linux 的 os.tmpdir() 就是 /tmp，直接 mkdtemp 出来的 /tmp/xxx 只有 2 段，
+ * 会被判定为「不可删根」，让本该删掉的 fixture 全被跳过、断言失败。
+ * 加一层固定父目录后，任何平台都能稳定得到 >= 3 的深度。
+ */
+function deepTmpDir(prefix) {
+  const base = path.join(os.tmpdir(), 'dd-cleanup-tests');
+  fs.mkdirSync(base, { recursive: true });
+  return fs.mkdtempSync(path.join(base, prefix));
+}
+
 function makeRun(t, harnesses) {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dd-cleanup-run-'));
+  const work = deepTmpDir('dd-cleanup-run-');
   t.after(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
   fs.copyFileSync(SCRIPT, path.join(work, 'cleanup.mjs'));
   fs.writeFileSync(
@@ -44,7 +57,7 @@ function makeRun(t, harnesses) {
 
 /** 造 fixture 根与文件；old=false 表示「新文件，不该被动」。 */
 function makeTree(t, spec) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dd-cleanup-fx-'));
+  const root = deepTmpDir('dd-cleanup-fx-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   for (const [rel, opts] of Object.entries(spec)) {
     const full = path.join(root, rel);
