@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import {
   lp,
   normPath,
@@ -71,7 +72,11 @@ test('expand：{home} / ~ / %APPDATA% 风格都能展开成绝对路径', () => 
   assert.ok(path.isAbsolute(expand('{home}')));
   assert.ok(path.isAbsolute(expand('~/logs')));
   assert.ok(path.isAbsolute(expand('%APPDATA%/Foo')));
-  assert.ok(expand('{temp}').toLowerCase().includes('temp'));
+  // 临时目录各系统叫法不同（Windows ...\Temp / Linux /tmp / macOS /var/folders），
+  // 只校验它是绝对路径且真实存在，不假设名字里带 "temp"（否则 Linux CI 上 /tmp 会挂）。
+  const temp = expand('{temp}');
+  assert.ok(path.isAbsolute(temp), `{temp} 应展开成绝对路径，实际=${temp}`);
+  assert.ok(fs.existsSync(temp), `{temp} 应指向存在的临时目录，实际=${temp}`);
 });
 
 test('display：把 HOME 缩写回平台习惯写法', () => {
