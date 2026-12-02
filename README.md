@@ -1,5 +1,11 @@
 # DevDeck
 
+<p>
+  <a href="https://github.com/yekz/devdeck/actions/workflows/test.yml"><img src="https://github.com/yekz/devdeck/actions/workflows/test.yml/badge.svg" alt="Test"></a>
+  <a href="https://github.com/yekz/devdeck/releases/latest"><img src="https://img.shields.io/github/v/release/yekz/devdeck" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv2-blue.svg" alt="License"></a>
+</p>
+
 常驻托盘的开发服务面板：一个图标，点开就能看见 Podman 容器、MySQL、各个项目的 `npm run dev` / `bash scripts/dev.sh`，随手启停、看日志。每个项目在自己仓库里放一个 `devdeck.json` 就把常用脚本注册进来。
 
 - **Windows**：任务栏右下角的托盘图标；
@@ -10,6 +16,15 @@
 面板是一扇普通桌面窗口：无边框、拖标题条移动、拉边角缩放，最小 720×480（宽低于 820 时选中服务会自动加宽到 860），默认 880×640；位置和大小记在 `window.json` 里，下次开在原处。明暗跟随系统。macOS 上面板默认贴在菜单栏图标下方，多显示器时按所在屏幕的坐标摆。
 
 ![面板](docs/screenshot-panel.png)
+
+## 下载
+
+正式安装包在 [GitHub Releases](https://github.com/yekz/devdeck/releases/latest)：
+
+- **Windows**：`DevDeck_<版本>_x64-setup.exe`（NSIS 中文安装向导）
+- **macOS**：`DevDeck_<版本>_aarch64.dmg`（Apple Silicon；Intel 机器请从源码构建）
+
+安装包未做代码签名：Windows 首次运行会过 SmartScreen（更多信息 → 仍要运行），macOS 首次打开需右键 → 打开，或在「系统设置 → 隐私与安全性」里放行。
 
 ## 安装 / 运行
 
@@ -280,7 +295,7 @@ Windows 在 `%APPDATA%\DevDeck`，macOS 在 `~/Library/Application Support/DevDe
 
 ## 开发备忘
 
-- **Windows：Rust 不在 PATH 里**：`C:\Users\Administrator\.cargo\bin` 没进 PATH，而且链接需要 MSVC 环境。用 `scripts\cargo-check.bat <cargo 参数>`（会先 `call vcvars64.bat`），或 `scripts\tauri.bat build`（把 `.cargo\bin` 塞进 PATH 再 `npx tauri`）。直接 `npm run dev` / `npm run build` 走的是 `npx tauri`，报找不到 cargo 时就用 `tauri.bat`。
+- **Windows：Rust 不在 PATH 里**：`%USERPROFILE%\.cargo\bin` 没进 PATH，而且链接需要 MSVC 环境。用 `scripts\cargo-check.bat <cargo 参数>`（会先 `call vcvars64.bat`），或 `scripts\tauri.bat build`（把 `.cargo\bin` 塞进 PATH 再 `npx tauri`）。直接 `npm run dev` / `npm run build` 走的是 `npx tauri`，报找不到 cargo 时就用 `tauri.bat`。
 - **macOS**：用 [rustup](https://rustup.rs) 装 stable 工具链（默认在 `~/.cargo/bin`），确保 `cargo --version` 能跑；`npm run build` 会依次做 MCP 打包 → Vite → Rust release → ad-hoc 签名 → dmg。
 - **devUrl 是 `http://localhost:5273`**（`vite.config.ts` 里 `strictPort`）。debug 构建会去连这个地址，所以要脱机验证，得 `tauri build --debug --no-bundle`，那样才会把 `dist/renderer` 打进二进制。
 - **历史迁移**：外壳原本是 Electron，已整体迁到 Tauri 2 并删掉 Electron 代码（旧版安装包的主进程在部分机器上起来就静默退出，只有 `--single-process` 能跑，这是迁移的直接原因）。
@@ -339,4 +354,25 @@ docs/         截图与设计文档
 - **Podman**：走本机 `podman` CLI / Podman machine，设置页自动隐藏 WSL 专属项。
 - **快捷键**：录制时不依赖按钮焦点（WKWebView 点按钮不会聚焦），在 window 捕获按键；组合内部存 `Super`，macOS 设置页显示成 `Cmd`。视图切换（`Cmd+1/2/3`）是面板内监听，不走系统全局快捷键（`Win+数字` 在 Windows 上是任务栏切换，注册不上）。
 
-仓库：`git@gitee.com:yechonghuo/chonghuo_deck.git`
+## 参与贡献
+
+欢迎提 Issue 和 PR。本地开发见上文「从源码跑」；提交前请过一遍：
+
+```bash
+npm run typecheck
+npm test            # JS 回归 + Rust 单测
+npm run build:renderer
+```
+
+发版由维护者推送 `v<version>` tag 触发 GitHub Actions：两个平台打包后统一上传到同一个 Release。tag 必须与 `package.json` 的版本号一致。
+
+## 相关仓库
+
+- [DSH Pocket](https://github.com/yekz/dsh-pocket-app) — 手机 / 桌面原生会话客户端
+- [DeepSeek Harness](https://github.com/DeepSeek-AI/DeepSeek-Harness) — 本面板主要服务的 AI coding harness
+
+## 许可
+
+GPL-2.0-only，详见 [LICENSE](LICENSE)。
+
+仓库：<https://github.com/yekz/devdeck>

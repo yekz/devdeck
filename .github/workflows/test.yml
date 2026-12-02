@@ -1,0 +1,39 @@
+name: Test
+
+# push / PR 只跑门禁，不发包：Node 依赖与前端构建 + JS 回归 + Rust 单测。
+# 发版走推送 v<version> tag 的 Release workflow。
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 构建与测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      # tauri-build 编译期会校验 windows-app-manifest.xml（纯 ASCII / 清单结构），
+      # Linux 上编译 Rust 依赖树也需要 WebKit 等系统库。
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: npm ci
+        run: npm ci
+      - name: Build frontend (MCP + cleanup scripts + Vite)
+        run: npm run build:renderer
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: JS regression tests
+        run: npm test
+      - name: Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --lib

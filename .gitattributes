@@ -1,0 +1,9 @@
+# 默认按平台换行；shell 脚本强制 LF，Windows 批处理强制 CRLF。
+*.sh text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.png binary
+*.ico binary
+*.icns binary

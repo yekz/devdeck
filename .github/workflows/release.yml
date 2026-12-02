@@ -1,0 +1,125 @@
+name: Release
+
+# 发版：推 v<version> tag 触发，两个平台（Windows NSIS / macOS dmg）在同一次 run 内
+# 打包并上传同一个 GitHub Release。版本号真源是 package.json，tag 必须与它一致。
+# 安装包不签名：Windows 首次运行会过 SmartScreen，macOS 首次运行要右键打开。
+# 需要 GitHub 仓库自动提供的 GITHUB_TOKEN（无需自建 Secret）。
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: 校验版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: tag 与 package.json 版本一致
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=$(node -p "require('./package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$pkg" ]; then
+            echo "tag 版本 $tag 与 package.json $pkg 不一致；先同步版本号再推 tag" >&2
+            exit 1
+          fi
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: 构建 Windows NSIS 安装包
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: npm ci
+        run: npm ci
+      # tauri build 的 beforeBuildCommand 只跑 vite，MCP / 清理脚本要先显式生成。
+      - name: 构建 MCP 与清理脚本
+        run: |
+          node scripts/build-mcp.mjs
+          node scripts/build-harness-cleanup.mjs
+      - name: 构建 NSIS 安装包
+        shell: bash
+        run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-windows
+          path: |
+            src-tauri/target/release/bundle/nsis/DevDeck_${{ needs.version.outputs.version }}_x64-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: 构建 macOS dmg
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: npm ci
+        run: npm ci
+      - name: 构建 MCP 与清理脚本
+        run: |
+          node scripts/build-mcp.mjs
+          node scripts/build-harness-cleanup.mjs
+      - name: 构建 .app 与 dmg
+        run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-macos
+          path: |
+            src-tauri/target/release/bundle/dmg/DevDeck_${{ needs.version.outputs.version }}_aarch64.dmg
+          if-no-files-found: error
+
+  publish:
+    name: 汇总并发布 Release
+    needs: [version, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 核对两平台产物齐全
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in "DevDeck_${VERSION}_x64-setup.exe" "DevDeck_${VERSION}_aarch64.dmg"; do
+            test -s "dist/$f" || { echo "缺少产物 dist/$f" >&2; exit 1; }
+          done
+      - name: 上传产物到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          # 不依赖 gh release view 的退出码：tag 存在但 Release 被删时它会误判。
+          gh release create "$tag" --title "DevDeck ${VERSION}" --generate-notes 2>/dev/null || true
+          gh release upload "$tag" --clobber \
+            "dist/DevDeck_${VERSION}_x64-setup.exe" \
+            "dist/DevDeck_${VERSION}_aarch64.dmg"
+          # 上传后核验：Release 必须存在且含 2 个资产，否则让 job 失败。
+          count=$(gh release view "$tag" --json assets --jq '.assets | length')
+          test "$count" -eq 2 || { echo "Release $tag 只有 $count 个资产，期望 2" >&2; exit 1; }

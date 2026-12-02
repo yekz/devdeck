@@ -2,10 +2,24 @@
   "name": "chonghuo-deck",
   "productName": "DevDeck",
   "version": "1.0.0",
-  "description": "常驻托盘的开发服务面板：一眼看到 podman 容器、MySQL、各项目的 dev 脚本状态（Windows / macOS）",
+  "description": "常驻托盘的开发服务面板：一眼看到 Podman 容器、MySQL、各项目 dev 脚本状态，随手启停（Windows / macOS）",
   "author": "chonghuo",
-  "license": "MIT",
-  "private": true,
+  "license": "GPL-2.0-only",
+  "keywords": [
+    "devdeck",
+    "dev-server",
+    "tray",
+    "podman",
+    "tauri"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yekz/devdeck.git"
+  },
+  "homepage": "https://github.com/yekz/devdeck#readme",
+  "bugs": {
+    "url": "https://github.com/yekz/devdeck/issues"
+  },
   "scripts": {
     "dev": "tauri dev",
     "dev:renderer": "vite",
