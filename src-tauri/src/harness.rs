@@ -299,6 +299,18 @@ fn node_candidates(home: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
 
     let Some(home) = home else { return out };
+    out.extend(home_node_candidates(home));
+    out
+}
+
+/// 只依赖 home 目录的 node 候选：包管理器 shim 与各版本管理器布局。
+///
+/// 从 [`node_candidates`] 里拆出来是为了让测试能**只**验证这一层：
+/// 固定路径候选（`/usr/local/bin/node`、`C:\Program Files\nodejs\node.exe`）
+/// 在开发机与 CI runner 上通常真实存在，会盖住假 home 的结果，
+/// 让「假 home 里找到 nvm 的 node」这类断言永远走不到。
+fn home_node_candidates(home: &std::path::Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
 
     // 包管理器 / shim 之类的直接路径
     for rel in [
@@ -327,13 +339,29 @@ fn node_candidates(home: Option<&std::path::Path>) -> Vec<PathBuf> {
 /// 抽出纯函数是为了让测试能构造任意 home 目录，不依赖本机装了什么、
 /// 也不用改进程环境变量。
 fn resolve_node(override_path: Option<&str>, home: Option<&std::path::Path>) -> std::ffi::OsString {
+    resolve_from(override_path, node_candidates(home))
+}
+
+/// 同 [`resolve_node`]，但只扫 home 下的候选（不碰 `/usr/local/bin/node` 这类固定路径）。
+///
+/// 测试用：固定路径在开发机与 CI runner 上通常真实存在，会盖住假 home 的结果。
+#[cfg(test)]
+fn resolve_node_from_home_only(home: &std::path::Path) -> std::ffi::OsString {
+    resolve_from(None, home_node_candidates(home))
+}
+
+/// 覆盖值 → 候选清单里第一个真实存在的文件 → 裸 `node`。
+fn resolve_from(
+    override_path: Option<&str>,
+    candidates: Vec<PathBuf>,
+) -> std::ffi::OsString {
     if let Some(explicit) = override_path {
         let explicit = explicit.trim();
         if !explicit.is_empty() && std::path::Path::new(explicit).is_file() {
             return explicit.into();
         }
     }
-    for c in node_candidates(home) {
+    for c in candidates {
         if c.is_file() {
             return c.into_os_string();
         }
@@ -763,7 +791,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("node"), b"").unwrap();
 
-        let found = resolve_node(None, Some(&root));
+        let found = resolve_node_from_home_only(&root);
         assert!(
             found.to_string_lossy().ends_with(".nvm/versions/node/v24.14.1/bin/node"),
             "应解析到 nvm 里的 node，实际 {}",
@@ -782,7 +810,7 @@ mod tests {
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(bin.join("node"), b"").unwrap();
         }
-        let found = resolve_node(None, Some(&root)).to_string_lossy().to_string();
+        let found = resolve_node_from_home_only(&root).to_string_lossy().to_string();
         assert!(found.contains("v24.14.1"), "应选最高版本，实际 {found}");
         std::fs::remove_dir_all(&root).ok();
     }
@@ -794,8 +822,9 @@ mod tests {
     #[test]
     fn resolution_falls_back_to_bare_node_without_any_candidate() {
         let root = tmp_root("emptyhome");
-        // home 里什么都没有：不该 panic，退回裸 "node" 交给 PATH
-        assert_eq!(resolve_node(None, Some(&root)), std::ffi::OsString::from("node"));
+        // home 里什么都没有：不该 panic，退回裸 "node" 交给 PATH。
+        // 只看 home 层，避免 CI runner 上真实存在的 /usr/local/bin/node 抢先命中。
+        assert_eq!(resolve_node_from_home_only(&root), std::ffi::OsString::from("node"));
         std::fs::remove_dir_all(&root).ok();
     }
 
