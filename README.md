@@ -12,30 +12,41 @@
 
 ## 导航
 
-- [截图](#截图) · [解决什么问题](#解决什么问题) · [核心能力](#核心能力)
-- [MCP - 让 Agent 管理服务](#mcp---让-agent-管理服务) · [下载](#下载) · [让 AI 帮你适配](#让-ai-帮你适配)
-- [工作原理](#工作原理) · [开发](#开发) · [贡献](#贡献) · [License](#license)
+- [解决什么问题](#解决什么问题) · [核心能力](#核心能力) · [MCP - 让 Agent 管理服务](#mcp---让-agent-管理服务)
+- [下载](#下载) · [让 AI 帮你适配](#让-ai-帮你适配) · [工作原理](#工作原理)
+- [开发](#开发) · [贡献](#贡献) · [遇到问题](#遇到问题) · [License](#license)
 
-## 截图
+## 解决什么问题 🧩
 
-<table>
-<tr>
-<td width="50%"><img src="docs/assets/screenshot-services.webp" alt="服务面板" width="100%"><br>服务面板：多项目后台服务、端口与状态一屏可见</td>
-<td width="50%"><img src="docs/assets/screenshot-cleanup.webp" alt="清理" width="100%"><br>清理：按 harness 排布的体积地图，先扫描再执行</td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/assets/screenshot-settings.webp" alt="设置" width="100%"><br>设置：主题、快捷键、自启与自愈</td>
-<td width="50%"><img src="docs/assets/screenshot-mcp.webp" alt="MCP 接入" width="100%"><br>MCP 接入：Agent 可直接管理服务、读日志</td>
-</tr>
-</table>
+开发机上常有这么几桩「小事」，单件不致命，凑在一起很磨人 👇
 
-## 解决什么问题
+### 1️⃣ 服务散落各处，像藏猫猫 🐱
 
-**开发机的两个现实问题，一个面板一起解决：**
+前端 dev server、后台 Worker、本地数据库容器……每个项目都有自己的启动命令、端口和日志窗口。切换项目就要翻终端、记端口、找日志，时间都花在「它到底跑在哪」上了 😵
 
-**1. 服务散落，状态不可见。** 前端 dev server、后台 Worker、本地数据库容器……每个项目都有自己的启动命令、端口和日志窗口。切换项目就要翻终端、记端口、找日志。DevDeck 通过每个仓库里的 `devdeck.json`，把这些服务统一注册到一个托盘面板：一眼看到谁在跑、监听哪个端口、日志在刷什么，支持按项目分组、启停、搜索、开机自启和异常自动拉起。
+DevDeck 通过每个仓库里的 `devdeck.json`，把这些服务统一收进一个托盘面板：谁在跑、监听哪个端口、日志在刷什么，一眼看清。还支持按项目分组、启停、搜索、开机自启和挂掉自动拉起 ✨
 
-**2. AI 工具在悄悄吃满硬盘。** WorkBuddy、Trae、Qoder、Codex 等 harness 会持续写入会话日志、运行缓存和更新包；几个月就能积累几十 GB。真正难的不是删除，而是判断边界：状态库、浏览器 Local Storage、受保护目录和仍在保留窗口内的文件不能碰。DevDeck 的清理模块按声明路径和白名单扫描，先 dry-run 看清楚再执行，规则在程序外部，改完即生效。
+<img src="docs/assets/screenshot-services.webp" alt="服务面板" width="100%">
+
+### 2️⃣ AI 工具在悄悄吃满硬盘 🧹
+
+WorkBuddy、Trae、Qoder、Codex 这些 harness 很勤快，写日志、堆缓存、存更新包，几个月就能攒出几十 GB。等你发现盘红了，才发现真正难的不是删，而是判断边界：状态库、浏览器 Local Storage、受保护目录、还在保留窗口内的文件，统统不能碰 😰
+
+DevDeck 的清理模块按声明路径和白名单扫描，先 dry-run 把要删的摆出来给你看，确认后才动手。规则在程序外部，改完即生效，不用重打包 🧼
+
+<img src="docs/assets/screenshot-cleanup.webp" alt="清理" width="100%">
+
+### 3️⃣ 服务多了，Agent 反而帮不上忙 🤖
+
+服务都收进面板了，但每次要让 AI 帮忙查个日志、重启个服务，还得自己手动点来点去？那不算真自动化 😅
+
+DevDeck 通过 MCP 把这些能力交给 Agent：直接启停服务、读日志、重扫项目、读写设置——让 AI 直接帮你管理服务，而不是让每个项目自己开一堆隐形的后台服务 🫣
+
+<img src="docs/assets/screenshot-mcp.webp" alt="MCP 接入" width="100%">
+
+配置也交给 Agent 管：主题、快捷键、自启、自愈都能通过 MCP 读写 ⚙️
+
+<img src="docs/assets/screenshot-settings.webp" alt="设置" width="100%">
 
 ## 核心能力
 
