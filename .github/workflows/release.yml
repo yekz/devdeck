@@ -98,9 +98,16 @@ jobs:
   publish:
     name: 汇总并发布 Release
     needs: [version, windows, macos]
+    # macOS job 可能被 GitHub 取消（runner 分配失败），cancelled 会阻断下游，
+    # continue-on-error 对 cancelled 无效，所以这里用 always() 强行进入，
+    # 再按实际存在的产物决定发布什么。版本校验失败时仍然不发布。
+    if: always() && needs.version.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      # macOS job 被取消时不会有 pkg-macos 产物；下载失败不该让发布整体失败，
+      # 能拿到几个平台的包就发几个。
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: dist
           merge-multiple: true
