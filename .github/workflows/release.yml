@@ -9,6 +9,9 @@ on:
   push:
     tags:
       - "v*"
+  # 手动补跑：macOS runner 偶发分配失败（GitHub 侧 "not acquired by Runner of type hosted"）
+  # 时，从这里重跑，已成功的 Windows 会重新出包，两个平台一起汇总发布。
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -68,6 +71,9 @@ jobs:
     name: 构建 macOS dmg
     needs: version
     runs-on: macos-latest
+    # GitHub 免费 runner 偶发 "not acquired by Runner of type hosted"，
+    # 那是基础设施问题而不是构建问题；标记为非阻塞，避免 Windows 包被连带卡住。
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -98,15 +104,20 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: 核对两平台产物齐全
+      - name: 收集可用产物
         env:
           VERSION: ${{ needs.version.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          for f in "DevDeck_${VERSION}_x64-setup.exe" "DevDeck_${VERSION}_aarch64.dmg"; do
-            test -s "dist/$f" || { echo "缺少产物 dist/$f" >&2; exit 1; }
-          done
+          exe="dist/DevDeck_${VERSION}_x64-setup.exe"
+          dmg="dist/DevDeck_${VERSION}_aarch64.dmg"
+          files=()
+          test -s "$exe" && files+=("$exe") || echo "缺少 Windows 产物，跳过"
+          test -s "$dmg" && files+=("$dmg") || echo "缺少 macOS 产物（runner 可能分配失败），跳过"
+          test "${#files[@]}" -gt 0 || { echo "没有任何产物可发布" >&2; exit 1; }
+          printf "%s\n" "${files[@]}" > dist/assets.txt
+          echo "将发布 ${#files[@]} 个资产:"; cat dist/assets.txt
       - name: 上传产物到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -117,9 +128,10 @@ jobs:
           tag="v${VERSION}"
           # 不依赖 gh release view 的退出码：tag 存在但 Release 被删时它会误判。
           gh release create "$tag" --title "DevDeck ${VERSION}" --generate-notes 2>/dev/null || true
-          gh release upload "$tag" --clobber \
-            "dist/DevDeck_${VERSION}_x64-setup.exe" \
-            "dist/DevDeck_${VERSION}_aarch64.dmg"
-          # 上传后核验：Release 必须存在且含 2 个资产，否则让 job 失败。
+          mapfile -t files < dist/assets.txt
+          gh release upload "$tag" --clobber "${files[@]}"
+          # 上传后核验：Release 资产数必须与本地收集到的一致。
+          want=${#files[@]}
           count=$(gh release view "$tag" --json assets --jq '.assets | length')
-          test "$count" -eq 2 || { echo "Release $tag 只有 $count 个资产，期望 2" >&2; exit 1; }
+          test "$count" -eq "$want" || { echo "Release $tag 有 $count 个资产，期望 $want" >&2; exit 1; }
+          echo "已发布 $count 个资产到 $tag"
