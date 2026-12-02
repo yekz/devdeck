@@ -14,7 +14,7 @@
 
 - [解决什么问题](#解决什么问题) · [核心能力](#核心能力) · [MCP：让 Agent 管理服务](#mcp---让-agent-管理服务)
 - [截图](#截图) · [下载](#下载) · [让 AI 帮你适配](#让-ai-帮你适配) · [工作原理](#工作原理)
-- [开发](#开发) · [贡献](#贡献) · [相关仓库](#相关仓库) · [License](#license)
+- [开发](#开发) · [贡献](#贡献) · [License](#license)
 
 ## 解决什么问题
 
@@ -124,11 +124,6 @@ npm run mcp        # 只重建 MCP server
 ## 贡献
 
 欢迎提 Issue 和 PR。提交前跑一遍 `npm run typecheck && npm test && npm run build:renderer`。新增清理规则请附本机 dry-run 数据与 `keep` 理由，避免误删。
-
-## 相关仓库
-
-- [DSH Pocket](https://github.com/yekz/dsh-pocket-app) — 手机 / 桌面原生会话客户端，本项目的发版流程参考了它。
-- [DeepSeek Harness](https://github.com/DeepSeek-AI/DeepSeek-Harness) — 本面板主要服务的 AI coding harness。
 
 ## 遇到问题
 
