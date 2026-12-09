@@ -1,7 +1,7 @@
 {
   "name": "chonghuo-deck",
   "productName": "DevDeck",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "常驻托盘的开发服务面板：一眼看到 Podman 容器、MySQL、各项目 dev 脚本状态，随手启停（Windows / macOS）",
   "author": "chonghuo",
   "license": "GPL-2.0-only",

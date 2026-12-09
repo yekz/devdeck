@@ -1,11 +1,11 @@
 {
-  "version": 6,
+  "version": 8,
   "platforms": [
     "win",
     "mac",
     "linux"
   ],
-  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 updater-scan（安装包缓存）。v4：keep 真正生效；去掉重复条目；豆包/DSH/Codex 的 macOS 缓存补上；{caches} 接入 Codex。v5：按本机审计扩展常见应用（飞书/微信开发者工具/千帆/zspace/B站/GitKraken/GoogleUpdater/Homebrew/微信输入法/Adobe 遥测/百度网盘/手机管家），新增 protectSymlinkTargets（符号链接指向的在用版本不删），共享开发缓存以 risk=confirm 纳入。 v6：按 Windows 本机审计补全 zspace / CrashDumps / 微信开发者工具 / dsh / workbuddy / 飞书的 win 生效路径，新增 Eagle / Quark / Chromium 三个 harness（窄路径优先，重建成本高的标 confirm）。",
+  "comment": "路径用 {home}/{appdata}/{localappdata}/{caches}/{logs}/{temp}/{programdata} 令牌，由 cleanup.mjs 按系统展开；entry.os 限定只在哪些系统生效。v3 起 mac 加了 {caches} 的 updater-scan（安装包缓存）。v4：keep 真正生效；去掉重复条目；豆包/DSH/Codex 的 macOS 缓存补上；{caches} 接入 Codex。v5：按本机审计扩展常见应用（飞书/微信开发者工具/千帆/zspace/B站/GitKraken/GoogleUpdater/Homebrew/微信输入法/Adobe 遥测/百度网盘/手机管家），新增 protectSymlinkTargets（符号链接指向的在用版本不删），共享开发缓存以 risk=confirm 纳入。 v6：按 Windows 本机审计补全 zspace / CrashDumps / 微信开发者工具 / dsh / workbuddy / 飞书的 win 生效路径，新增 Eagle / Quark / Chromium 三个 harness（窄路径优先，重建成本高的标 confirm）。 v7：按 C 盘空间盘查补 Windows 漏扫——devcaches 加 win 的 npm-cache/pnpm-cache/pip；lark update 放开 win；tempPatterns 加更新包残留；新增 nvidia-driver-cache / d3d-shader-cache / tyb-downgrade / quark-updates 四个 harness。 v8：深度分析腾讯电脑管家规则库（garbagecleanlist.dat 3 万条路径）后新增 steam harness（内置浏览器 htmlcache，C 盘 259MB 可重建缓存）；确认管家的 .workbuddy/app/session 与 WinSxS/backup 属危险/系统级，刻意不纳入。",
   "defaults": {
     "keepDays": 3,
     "autoEnabled": true,
@@ -42,7 +42,16 @@
     "pytest-of-*",
     "tsx-*",
     "{GUID}",
-    "dsh-subprocess-*"
+    "dsh-subprocess-*",
+    "workbuddy-update-x64-*",
+    "trae-cn-user-x64",
+    "kjl-cli-test",
+    "modern-web-guidance-src",
+    "node-compile-cache",
+    "dsh-jailbreak-workflow",
+    "startkit-final-*",
+    "dsh-workspace-changes-*",
+    "DockerDesktopUpdates"
   ],
   "harnesses": [
     {
@@ -896,8 +905,9 @@
           "path": "{appdata}/LarkShell/update",
           "kind": "cache",
           "mode": "entries",
-          "note": "更新包缓存 update.noindex / update_downloading",
+          "note": "更新包缓存 update.noindex / update_downloading / 已下载的 .exe",
           "os": [
+            "win",
             "mac"
           ]
         },
@@ -1391,6 +1401,39 @@
           "os": [
             "mac"
           ]
+        },
+        {
+          "path": "{localappdata}/npm-cache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 3,
+          "risk": "confirm",
+          "note": "Windows 上 npm 内容寻址缓存（_cacache），删后按需重下",
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{localappdata}/pnpm-cache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 4,
+          "risk": "confirm",
+          "note": "Windows 上 pnpm 元数据与内容缓存，删后按需重下",
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{localappdata}/pip/cache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 3,
+          "risk": "confirm",
+          "note": "Windows 上 pip 下载缓存，删后按需重下",
+          "os": [
+            "win"
+          ]
         }
       ],
       "keep": []
@@ -1490,6 +1533,128 @@
             "win"
           ],
           "note": "Safe Browsing 黑名单缓存，单文件按 mtime 判定"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "nvidia-driver-cache",
+      "name": "NVIDIA 驱动更新缓存",
+      "note": "NVIDIA App 下载的 OTA 驱动包与解压产物；entries 模式按目录最新 mtime 判定，最近下载的那一版受保留窗口保护，只清旧版本。",
+      "probes": [
+        "{programdata}/NVIDIA Corporation/NVIDIA App/UpdateFramework/ota-artifacts/grd"
+      ],
+      "entries": [
+        {
+          "path": "{programdata}/NVIDIA Corporation/NVIDIA App/UpdateFramework/ota-artifacts/grd",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "win"
+          ],
+          "note": "旧驱动版本目录（各约 800MB + 解压产物），最新的受保留窗口保护"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "d3d-shader-cache",
+      "name": "D3D / 显卡着色器缓存",
+      "note": "DirectX 与 NVIDIA 显卡的着色器缓存（.dxcache / .nvph），删除后自动重建；files 模式逐文件按 mtime 判定，不整目录删。",
+      "probes": [
+        "{localappdata}/D3DSCache",
+        "{localappdata}/NVIDIA/DXCache"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/D3DSCache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 3,
+          "os": [
+            "win"
+          ],
+          "note": "DirectX 着色器缓存，单文件可能达数 GB"
+        },
+        {
+          "path": "{localappdata}/NVIDIA/DXCache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "os": [
+            "win"
+          ]
+        },
+        {
+          "path": "{localappdata}/NVIDIA Corporation/NVIDIA App/CefCache",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 2,
+          "os": [
+            "win"
+          ],
+          "note": "NVIDIA App 的 CEF 浏览器缓存（窄路径，不碰同级 debug.log/console.log）"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "tyb-downgrade",
+      "name": "TYB 旧降级安装包",
+      "note": "tyb 工具下载的旧版本降级安装包，按子项 mtime 整项判定。",
+      "probes": [
+        "{appdata}/tyb/downgrade"
+      ],
+      "entries": [
+        {
+          "path": "{appdata}/tyb/downgrade",
+          "kind": "cache",
+          "mode": "entries",
+          "os": [
+            "win"
+          ],
+          "note": "旧版本降级包，每个约 250MB"
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "quark-updates",
+      "name": "夸克更新安装包",
+      "note": "夸克浏览器下载的安装/更新 exe，位于 User Data/updates（不在 cache-scan 白名单目录名里，故单独登记）。",
+      "probes": [
+        "{localappdata}/Quark/User Data/updates"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/Quark/User Data/updates",
+          "kind": "cache",
+          "mode": "files",
+          "depth": 1,
+          "os": [
+            "win"
+          ]
+        }
+      ],
+      "keep": []
+    },
+    {
+      "id": "steam",
+      "name": "Steam 内置浏览器缓存",
+      "note": "Steam 客户端内嵌 CEF 浏览器的 htmlcache（Default/Cache、Code Cache、GPUCache、GrShaderCache、extensions_crx_cache 等），标准 Chromium 缓存目录名，cache-scan 按白名单清理，不碰 Local Storage/Network 等受保护目录。来源：腾讯电脑管家规则库对比发现。",
+      "probes": [
+        "{localappdata}/Steam/htmlcache"
+      ],
+      "entries": [
+        {
+          "path": "{localappdata}/Steam/htmlcache",
+          "kind": "cache",
+          "mode": "cache-scan",
+          "depth": 2,
+          "os": [
+            "win"
+          ],
+          "note": "内置浏览器缓存，实测约 259MB，可重建"
         }
       ],
       "keep": []

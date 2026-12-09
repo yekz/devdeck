@@ -1,6 +1,6 @@
 [package]
 name = "devdeck"
-version = "1.0.0"
+version = "1.0.1"
 description = "常驻托盘的开发服务面板（Windows / macOS）"
 edition = "2021"
 
